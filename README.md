@@ -51,10 +51,26 @@ node scripts/bench/run-all.mjs
 docker compose -f deploy/docker-compose.yml down -v
 ```
 
+## 公网云主机部署与真机联调（M4）
+
+支持在单台 2C4G 云主机上部署完整分布式架构（`Nginx least_conn + 2 × Gateway + Kafka KRaft + Redis 7 + MySQL 8 + Control`）：
+
+```bash
+# 1. 本地编译并打包 Gateway / Control / 可执行 Daemon JAR
+mvn clean test package
+
+# 2. 云主机准备密钥（参考 deploy/.env.example）并启动生产集群
+cp deploy/.env.example deploy/.env && chmod 600 deploy/.env
+docker compose -f deploy/docker-compose.prod.yml up -d --build
+
+# 3. 本机启动 Agent Daemon 连入云端网关，随后用手机浏览器打开 http://<云主机IP>:8080
+RELAYGATE_SERVER=http://<云主机IP>:8080 RELAYGATE_PASSCODE=<你的口令> ./scripts/start-daemon.sh
+```
+
 ## 里程碑进度
 
 - [x] **M0**：初始化仓库与 `relaygate-protocol` 强类型契约层
 - [x] **M1**：Netty 网关核心 + Redis Lua RingBuffer + 极简 Daemon & H5 端到端闭环
 - [x] **M2**：Kafka 三模式两跳精准路由 + TTL 槽位续租与栅栏 + 双 Key Lua 竞态根治 + MySQL 控制面与 3 节点集群
 - [x] **M3**：Prometheus 可观测性 + 4 组自动化压测与故障/竞态对照演练 + 实测报告落盘
-- [ ] **M4**：云主机部署自用 + 最终演示与文档收尾
+- [x] **M4**：公网云主机部署（Kafka + 双节点 Gateway + Nginx 负载均衡 + 口令鉴权 + 手机 H5 与 Daemon 自愈重连）与真机端到端验收

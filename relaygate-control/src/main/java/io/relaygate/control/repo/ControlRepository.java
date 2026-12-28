@@ -108,6 +108,31 @@ public class ControlRepository {
         return rows.stream().findFirst();
     }
 
+    public List<SessionRecord> listSessionsByOwner(String ownerUserId, String deviceId) {
+        if (deviceId != null && !deviceId.isBlank()) {
+            return jdbc.query(
+                    "SELECT session_id, device_id, owner_user_id, title, created_at FROM rg_session "
+                            + "WHERE owner_user_id = ? AND device_id = ? ORDER BY created_at DESC",
+                    (rs, rowNum) -> new SessionRecord(
+                            rs.getString("session_id"),
+                            rs.getString("device_id"),
+                            rs.getString("owner_user_id"),
+                            rs.getString("title"),
+                            rs.getLong("created_at")),
+                    ownerUserId, deviceId);
+        }
+        return jdbc.query(
+                "SELECT session_id, device_id, owner_user_id, title, created_at FROM rg_session "
+                        + "WHERE owner_user_id = ? ORDER BY created_at DESC",
+                (rs, rowNum) -> new SessionRecord(
+                        rs.getString("session_id"),
+                        rs.getString("device_id"),
+                        rs.getString("owner_user_id"),
+                        rs.getString("title"),
+                        rs.getLong("created_at")),
+                ownerUserId);
+    }
+
     /**
      * Real JDBC batch insert using {@code INSERT IGNORE} (supported by MySQL 8 and H2 MySQL mode)
      * so duplicate {@code (channel, message_id)} entries are ignored without swallowing genuine SQL errors.

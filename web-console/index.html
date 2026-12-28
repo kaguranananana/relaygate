@@ -2,163 +2,1224 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RelayGate Console</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#0b111e" />
+  <title>RelayGate</title>
   <style>
-    :root { --bg: #0f172a; --card: #1e293b; --line: #334155; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --danger: #ef4444; }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; background: var(--bg); color: var(--text); height: 100dvh; display: flex; flex-direction: column; }
-    header { padding: 12px 14px; background: var(--card); border-bottom: 1px solid var(--line); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    input, button { border-radius: 8px; border: 1px solid var(--line); background: #0b1220; color: var(--text); padding: 8px 10px; font-size: 13px; }
-    button { background: var(--accent); color: #082f49; font-weight: 600; border: none; cursor: pointer; }
-    button.secondary { background: #334155; color: var(--text); }
-    button.danger { background: var(--danger); color: #fff; }
-    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--danger); display: inline-block; }
-    .dot.on { background: var(--ok); }
-    #log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
-    .msg { padding: 10px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); white-space: pre-wrap; word-break: break-word; }
-    .msg.me { border-color: var(--accent); align-self: flex-end; max-width: 85%; }
-    .msg.sys { color: var(--muted); font-size: 12px; border-style: dashed; }
-    footer { padding: 10px 14px; background: var(--card); border-top: 1px solid var(--line); display: flex; gap: 8px; }
-    #prompt { flex: 1; }
+    :root {
+      --bg: #0b111e;
+      --surface: #11192b;
+      --surface-2: #172136;
+      --border: #23304a;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --accent: #38bdf8;
+      --accent-dim: rgba(56, 189, 248, 0.14);
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100dvh;
+      width: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.45;
+    }
+    button, input, textarea {
+      font-family: inherit;
+      color: inherit;
+    }
+    button {
+      border: none;
+      cursor: pointer;
+      background: transparent;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    /* Auth Overlay */
+    #authScreen {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: radial-gradient(circle at 20% 0%, rgba(56, 189, 248, 0.12), transparent 55%), var(--bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    #authScreen.hidden { display: none; }
+    .auth-card {
+      width: 100%;
+      max-width: 380px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, #38bdf8, #2563eb);
+      display: grid;
+      place-items: center;
+      font-family: var(--mono);
+      font-size: 15px;
+      color: #061224;
+      font-weight: 800;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .field label {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .field input {
+      width: 100%;
+      padding: 12px 13px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-size: 16px;
+      outline: none;
+    }
+    .field input:focus { border-color: var(--accent); }
+    .btn-primary {
+      width: 100%;
+      padding: 12px 16px;
+      border-radius: 11px;
+      background: var(--accent);
+      color: #051829;
+      font-size: 15px;
+      font-weight: 700;
+    }
+    .btn-ghost {
+      padding: 8px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .auth-err {
+      color: #fca5a5;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.3);
+      border-radius: 10px;
+      padding: 9px 11px;
+      font-size: 13px;
+      display: none;
+    }
+    .auth-err.show { display: block; }
+    .adv-toggle {
+      font-size: 12px;
+      color: var(--muted);
+      text-align: left;
+      padding: 2px 0;
+    }
+    .adv-box { display: none; flex-direction: column; gap: 10px; }
+    .adv-box.open { display: flex; }
+
+    /* App Shell */
+    #app {
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+    }
+    header {
+      padding: calc(10px + var(--safe-top)) 12px 10px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 54px;
+      flex-shrink: 0;
+    }
+    .icon-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 18px;
+      flex-shrink: 0;
+    }
+    .header-meta {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .session-title {
+      font-weight: 650;
+      font-size: 15px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .sub-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--danger);
+      flex-shrink: 0;
+    }
+    .dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(34, 197, 94, 0.55); }
+    .dot.wait { background: var(--warn); }
+    .stop-btn {
+      padding: 7px 12px;
+      border-radius: 9px;
+      background: rgba(239, 68, 68, 0.16);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+      font-size: 13px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+    .stop-btn.active {
+      background: var(--danger);
+      border-color: var(--danger);
+      color: #fff;
+    }
+
+    /* Stream Area */
+    #feed {
+      flex: 1;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding: 14px 12px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .empty-state {
+      margin: auto;
+      text-align: center;
+      color: var(--muted);
+      font-size: 14px;
+      padding: 24px;
+    }
+    .bubble-me {
+      align-self: flex-end;
+      max-width: 86%;
+      background: var(--accent-dim);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 14px 14px 4px 14px;
+      padding: 10px 13px;
+      font-family: var(--mono);
+      font-size: 13.5px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .run-card {
+      align-self: stretch;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      overflow: hidden;
+    }
+    .run-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 11px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .run-cmd {
+      flex: 1;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--text);
+    }
+    .run-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .badge {
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      font-family: var(--mono);
+    }
+    .badge.running { background: rgba(56, 189, 248, 0.16); color: var(--accent); }
+    .badge.ok { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+    .badge.fail { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
+    .copy-btn {
+      padding: 2px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .run-out {
+      margin: 0;
+      padding: 10px 11px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-x: auto;
+      max-height: 62dvh;
+      overflow-y: auto;
+      color: #d8e4f5;
+    }
+    .sys-pill {
+      align-self: center;
+      font-size: 11.5px;
+      color: var(--muted);
+      font-family: var(--mono);
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.08);
+      max-width: 92%;
+      text-align: center;
+      word-break: break-word;
+    }
+
+    /* Composer */
+    footer {
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 8px 10px calc(10px + var(--safe-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .chips {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .chips::-webkit-scrollbar { display: none; }
+    .chip {
+      flex-shrink: 0;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .composer-row {
+      display: flex;
+      align-items: flex-end;
+      gap: 8px;
+    }
+    #prompt {
+      flex: 1;
+      resize: none;
+      max-height: 120px;
+      min-height: 42px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-family: var(--mono);
+      font-size: 16px;
+      line-height: 1.35;
+      outline: none;
+    }
+    #prompt:focus { border-color: var(--accent); }
+    #sendBtn {
+      height: 42px;
+      padding: 0 16px;
+      border-radius: 12px;
+      background: var(--accent);
+      color: #051829;
+      font-size: 14px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    /* Drawer */
+    #drawerBackdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      background: rgba(4, 8, 16, 0.65);
+      display: none;
+    }
+    #drawerBackdrop.open { display: block; }
+    #drawer {
+      position: fixed;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      z-index: 45;
+      width: min(82vw, 310px);
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: calc(14px + var(--safe-top)) 14px calc(16px + var(--safe-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      transform: translateX(-105%);
+      transition: transform 0.2s ease;
+    }
+    #drawer.open { transform: translateX(0); }
+    .drawer-sec {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+    }
+    .drawer-sec.grow { flex: 1; overflow-y: auto; }
+    .sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .item-btn {
+      width: 100%;
+      text-align: left;
+      padding: 10px 11px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: var(--surface-2);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .item-btn.active {
+      border-color: var(--accent);
+      background: var(--accent-dim);
+    }
+    .item-title {
+      font-size: 14px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .item-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+    .drawer-foot {
+      display: flex;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .drawer-foot button { flex: 1; }
   </style>
 </head>
 <body>
-  <header>
-    <span class="dot" id="dot"></span>
-    <input id="wsUrl" value="ws://localhost:8090/ws" style="flex:1; min-width:170px" />
-    <input id="controlUrl" value="http://localhost:8081" style="width:165px" />
-    <input id="sessionCh" value="session:demo-1" style="width:135px" />
-    <input id="daemonCh" value="daemon:mac-01" style="width:125px" />
-    <button onclick="connectWs()">连接</button>
-    <button class="secondary" onclick="disconnectWs()">模拟断网</button>
-    <button class="danger" onclick="sendControl('stop')">停止</button>
-  </header>
-  <main id="log"></main>
-  <footer>
-    <input id="prompt" placeholder="给本地 Agent 发送指令..." onkeydown="if(event.key==='Enter')sendPrompt()" />
-    <button onclick="sendPrompt()">发送</button>
-  </footer>
+  <section id="authScreen">
+    <form class="auth-card" id="authForm">
+      <div class="brand">
+        <span class="brand-mark">RG</span>
+        <span>RelayGate</span>
+      </div>
+      <div class="field">
+        <label for="userIdInput">用户 ID</label>
+        <input id="userIdInput" autocomplete="username" placeholder="输入用户 ID" required />
+      </div>
+      <div class="field">
+        <label for="passcodeInput">访问口令</label>
+        <input id="passcodeInput" type="password" autocomplete="current-password" placeholder="输入部署口令" required />
+      </div>
+      <button type="button" class="adv-toggle" id="advToggle">▸ 自定义网关地址</button>
+      <div class="adv-box" id="advBox">
+        <div class="field">
+          <label for="apiUrlInput">Control API</label>
+          <input id="apiUrlInput" placeholder="http://your-host:8080" />
+        </div>
+        <div class="field">
+          <label for="wsUrlInput">WebSocket</label>
+          <input id="wsUrlInput" placeholder="ws://your-host:8080/ws" />
+        </div>
+      </div>
+      <div class="auth-err" id="authErr"></div>
+      <button type="submit" class="btn-primary" id="loginBtn">连接控制台</button>
+    </form>
+  </section>
+
+  <div id="drawerBackdrop"></div>
+  <aside id="drawer">
+    <div class="brand">
+      <span class="brand-mark">RG</span>
+      <span id="drawerUser">RelayGate</span>
+    </div>
+    <div class="drawer-sec">
+      <div class="sec-head">
+        <span>设备</span>
+        <button class="btn-ghost" id="addDeviceBtn" style="padding:3px 8px;font-size:12px">+ 设备</button>
+      </div>
+      <div id="deviceList" style="display:flex;flex-direction:column;gap:6px"></div>
+    </div>
+    <div class="drawer-sec grow">
+      <div class="sec-head">
+        <span>会话</span>
+        <button class="btn-ghost" id="addSessionBtn" style="padding:3px 8px;font-size:12px">+ 新建</button>
+      </div>
+      <div id="sessionList" style="display:flex;flex-direction:column;gap:6px"></div>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn-ghost" id="reconnectBtn">重连</button>
+      <button class="btn-ghost" id="logoutBtn" style="color:#fca5a5">退出</button>
+    </div>
+  </aside>
+
+  <div id="app">
+    <header>
+      <button class="icon-btn" id="menuBtn" aria-label="菜单">☰</button>
+      <div class="header-meta" id="headerMeta">
+        <div class="session-title" id="sessionTitle">未选择会话</div>
+        <div class="sub-bar">
+          <span class="dot" id="statusDot"></span>
+          <span id="statusText">离线</span>
+          <span>·</span>
+          <span id="deviceLabel">--</span>
+        </div>
+      </div>
+      <button class="stop-btn" id="stopBtn">停止</button>
+    </header>
+
+    <main id="feed">
+      <div class="empty-state" id="emptyState">输入命令或指令发送到本机 Agent</div>
+    </main>
+
+    <footer>
+      <div class="chips" id="quickChips">
+        <button class="chip" data-cmd="pwd && ls -la">ls -la</button>
+        <button class="chip" data-cmd="git status -sb">git status</button>
+        <button class="chip" data-cmd="uptime">uptime</button>
+        <button class="chip" data-cmd="whoami && hostname">whoami</button>
+      </div>
+      <div class="composer-row">
+        <textarea id="prompt" rows="1" placeholder="发送 Shell / Agent 指令..."></textarea>
+        <button id="sendBtn">发送</button>
+      </div>
+    </footer>
+  </div>
+
   <script>
-    let ws = null;
-    let lastSeq = 0;
-    const seenIds = new Set();
-    const logEl = document.getElementById('log');
-    const dotEl = document.getElementById('dot');
+    const STORAGE_KEY = 'relaygate_console_v1';
+    const isHttpOrigin = location.protocol === 'http:' || location.protocol === 'https:';
+    const defaultApiBase = isHttpOrigin ? location.origin : 'http://localhost:8081';
+    const defaultWsUrl = isHttpOrigin
+      ? `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`
+      : 'ws://localhost:8090/ws';
 
-    function append(text, cls = '') {
-      const div = document.createElement('div');
-      div.className = 'msg ' + cls;
-      div.textContent = text;
-      logEl.appendChild(div);
-      logEl.scrollTop = logEl.scrollHeight;
+    const state = {
+      userId: '',
+      passcode: '',
+      token: '',
+      apiBase: defaultApiBase,
+      wsUrl: defaultWsUrl,
+      devices: [],
+      sessions: [],
+      deviceId: '',
+      sessionId: '',
+      subscribedSessionId: '',
+      lastSeq: 0,
+      seenIds: new Set(),
+      runs: new Map(),
+      activeRunCount: 0,
+      ws: null,
+      pingTimer: null,
+      reconnectTimer: null,
+      reconnectAttempt: 0,
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const authScreen = $('authScreen');
+    const authForm = $('authForm');
+    const authErr = $('authErr');
+    const drawer = $('drawer');
+    const backdrop = $('drawerBackdrop');
+    const feed = $('feed');
+    const promptEl = $('prompt');
+
+    function loadSaved() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return;
+        const saved = JSON.parse(raw);
+        if (saved.userId) state.userId = saved.userId;
+        if (saved.passcode) state.passcode = saved.passcode;
+        if (saved.token) state.token = saved.token;
+        if (saved.deviceId) state.deviceId = saved.deviceId;
+        if (saved.sessionId) state.sessionId = saved.sessionId;
+        if (!isHttpOrigin) {
+          if (saved.apiBase) state.apiBase = saved.apiBase;
+          if (saved.wsUrl) state.wsUrl = saved.wsUrl;
+        }
+      } catch {}
     }
 
-    function renderEvent(id, seq, payload, tag = '') {
-      if (id && seenIds.has(id)) return;
-      if (id) seenIds.add(id);
-      if (seq && seq > lastSeq) lastSeq = seq;
-      const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
-      append(`${tag}[seq=${seq}] ${text}`);
+    function persist() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        userId: state.userId,
+        passcode: state.passcode,
+        token: state.token,
+        apiBase: state.apiBase,
+        wsUrl: state.wsUrl,
+        deviceId: state.deviceId,
+        sessionId: state.sessionId,
+      }));
     }
 
-    async function coldReplayFromControl(channel) {
-      const base = document.getElementById('controlUrl').value.trim().replace(/\/$/, '');
-      if (!base) {
-        append('[cursor_expired] controlUrl 未配置，无法冷回源', 'sys');
-        return;
+    function setStatus(mode, text) {
+      const dot = $('statusDot');
+      dot.className = 'dot' + (mode ? ' ' + mode : '');
+      $('statusText').textContent = text;
+    }
+
+    function updateStopButton() {
+      $('stopBtn').classList.toggle('active', state.activeRunCount > 0);
+    }
+
+    function openDrawer(open) {
+      drawer.classList.toggle('open', open);
+      backdrop.classList.toggle('open', open);
+    }
+
+    function scrollBottom() {
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    function clearFeed() {
+      feed.innerHTML = '';
+      state.seenIds.clear();
+      state.runs.clear();
+      state.activeRunCount = 0;
+      updateStopButton();
+    }
+
+    function ensureNonEmpty() {
+      const empty = $('emptyState');
+      if (empty) empty.remove();
+    }
+
+    function appendSys(text) {
+      ensureNonEmpty();
+      const el = document.createElement('div');
+      el.className = 'sys-pill';
+      el.textContent = text;
+      feed.appendChild(el);
+      scrollBottom();
+    }
+
+    function appendUserBubble(text) {
+      ensureNonEmpty();
+      const el = document.createElement('div');
+      el.className = 'bubble-me';
+      el.textContent = text;
+      feed.appendChild(el);
+      scrollBottom();
+    }
+
+    function getOrCreateRunCard(runId, command = '') {
+      ensureNonEmpty();
+      if (state.runs.has(runId)) {
+        const entry = state.runs.get(runId);
+        if (command && !entry.cmdEl.textContent) entry.cmdEl.textContent = command;
+        return entry;
       }
-      append(`[cursor_expired] 降级调用 Control MySQL 回源 afterSeq=${lastSeq}`, 'sys');
-      let cursor = lastSeq;
-      let hasMore = true;
-      let total = 0;
-      const wsUrlStr = document.getElementById('wsUrl').value.trim();
-      const tokenMatch = wsUrlStr.match(/[?&]token=([^&]+)/);
-      const headers = tokenMatch ? { Authorization: 'Bearer ' + decodeURIComponent(tokenMatch[1]) } : {};
-      while (hasMore) {
-        const url = `${base}/api/v1/channels/${encodeURIComponent(channel)}/events?afterSeq=${cursor}&limit=100`;
-        const resp = await fetch(url, { headers });
-        if (!resp.ok) {
-          append(`[cold_replay_failed] status=${resp.status}`, 'sys');
+      const card = document.createElement('div');
+      card.className = 'run-card';
+
+      const head = document.createElement('div');
+      head.className = 'run-head';
+      const cmdEl = document.createElement('span');
+      cmdEl.className = 'run-cmd';
+      cmdEl.textContent = command || runId;
+
+      const actions = document.createElement('div');
+      actions.className = 'run-actions';
+      const badge = document.createElement('span');
+      badge.className = 'badge running';
+      badge.textContent = '运行中';
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'copy-btn';
+      copyBtn.textContent = '复制';
+
+      actions.append(badge, copyBtn);
+      head.append(cmdEl, actions);
+
+      const pre = document.createElement('pre');
+      pre.className = 'run-out';
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(pre.textContent || '');
+          copyBtn.textContent = '已复制';
+          setTimeout(() => (copyBtn.textContent = '复制'), 1200);
+        } catch {}
+      };
+
+      card.append(head, pre);
+      feed.appendChild(card);
+
+      const entry = { card, cmdEl, badge, pre, finished: false, lines: 0 };
+      state.runs.set(runId, entry);
+      state.activeRunCount++;
+      updateStopButton();
+      scrollBottom();
+      return entry;
+    }
+
+    function finishRunCard(entry, ok, label) {
+      if (!entry.finished) {
+        entry.finished = true;
+        state.activeRunCount = Math.max(0, state.activeRunCount - 1);
+        updateStopButton();
+      }
+      entry.badge.className = 'badge ' + (ok ? 'ok' : 'fail');
+      entry.badge.textContent = label;
+    }
+
+    function renderEvent(id, seq, payload, isCold = false) {
+      if (id && state.seenIds.has(id)) return;
+      if (id) state.seenIds.add(id);
+      if (seq && seq > state.lastSeq) state.lastSeq = seq;
+
+      if (payload && typeof payload === 'object') {
+        const type = payload.type;
+        const runId = payload.runId || 'stream';
+        if (type === 'start') {
+          if (isCold && payload.command) appendUserBubble(payload.command);
+          getOrCreateRunCard(runId, payload.command || '');
           return;
         }
-        const page = await resp.json();
-        for (const item of (page.items || [])) {
-          renderEvent(item.id, item.seq, item.payload, '[cold] ');
-          total++;
+        if (type === 'chunk') {
+          const entry = getOrCreateRunCard(runId);
+          entry.pre.textContent += (entry.lines > 0 ? '\n' : '') + (payload.delta ?? '');
+          entry.lines++;
+          entry.pre.scrollTop = entry.pre.scrollHeight;
+          scrollBottom();
+          return;
+        }
+        if (type === 'exit') {
+          const entry = getOrCreateRunCard(runId);
+          const code = Number(payload.exitCode ?? 0);
+          finishRunCard(entry, code === 0, `exit ${code}`);
+          return;
+        }
+        if (type === 'error') {
+          const entry = getOrCreateRunCard(runId);
+          entry.pre.textContent += (entry.lines > 0 ? '\n' : '') + `[error] ${payload.message || ''}`;
+          entry.lines++;
+          finishRunCard(entry, false, 'error');
+          return;
+        }
+        if (typeof payload.delta === 'string') {
+          const entry = getOrCreateRunCard(runId);
+          entry.pre.textContent += (entry.lines > 0 ? '\n' : '') + payload.delta;
+          entry.lines++;
+          scrollBottom();
+          return;
+        }
+      }
+      appendSys(typeof payload === 'string' ? payload : JSON.stringify(payload));
+    }
+
+    async function apiFetch(path, options = {}) {
+      const base = state.apiBase.replace(/\/$/, '');
+      const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+      if (state.token && !options.skipAuth) {
+        headers.Authorization = 'Bearer ' + state.token;
+      }
+      const resp = await fetch(`${base}${path}`, { ...options, headers });
+      if (resp.status === 401 && !options.skipAuth && state.passcode) {
+        await mintToken();
+        headers.Authorization = 'Bearer ' + state.token;
+        const retry = await fetch(`${base}${path}`, { ...options, headers });
+        if (!retry.ok) throw new Error(`HTTP ${retry.status}`);
+        return retry.json();
+      }
+      if (!resp.ok) {
+        const msg = await resp.text().catch(() => '');
+        throw new Error(msg || `HTTP ${resp.status}`);
+      }
+      return resp.json();
+    }
+
+    async function mintToken() {
+      const data = await apiFetch('/api/v1/auth/token', {
+        method: 'POST',
+        skipAuth: true,
+        body: JSON.stringify({
+          userId: state.userId,
+          role: 'client',
+          passcode: state.passcode,
+        }),
+      });
+      state.token = data.token;
+      persist();
+      return data.token;
+    }
+
+    async function loadWorkspace() {
+      $('drawerUser').textContent = state.userId;
+      state.devices = await apiFetch('/api/v1/devices');
+      if (!state.devices.length) {
+        await apiFetch('/api/v1/devices', {
+          method: 'POST',
+          body: JSON.stringify({ deviceId: 'mac-01', name: 'My Mac' }),
+        });
+        state.devices = await apiFetch('/api/v1/devices');
+      }
+      if (!state.deviceId || !state.devices.some((d) => d.deviceId === state.deviceId)) {
+        state.deviceId = state.devices[0].deviceId;
+      }
+
+      state.sessions = await apiFetch('/api/v1/sessions');
+      if (!state.sessions.length) {
+        await createSession('默认终端', state.deviceId, false);
+        state.sessions = await apiFetch('/api/v1/sessions');
+      }
+      if (!state.sessionId || !state.sessions.some((s) => s.sessionId === state.sessionId)) {
+        state.sessionId = state.sessions[0].sessionId;
+      }
+      const curSession = state.sessions.find((s) => s.sessionId === state.sessionId);
+      if (curSession && state.devices.some((d) => d.deviceId === curSession.deviceId)) {
+        state.deviceId = curSession.deviceId;
+      }
+      persist();
+      renderDrawer();
+      await selectSession(state.sessionId, true);
+    }
+
+    function renderDrawer() {
+      const devList = $('deviceList');
+      devList.innerHTML = '';
+      for (const dev of state.devices) {
+        const btn = document.createElement('button');
+        btn.className = 'item-btn' + (dev.deviceId === state.deviceId ? ' active' : '');
+        btn.innerHTML = `<span class="item-title"></span><span class="item-sub"></span>`;
+        btn.querySelector('.item-title').textContent = dev.name || dev.deviceId;
+        btn.querySelector('.item-sub').textContent = `daemon:${dev.deviceId}`;
+        btn.onclick = () => {
+          state.deviceId = dev.deviceId;
+          persist();
+          renderDrawer();
+          $('deviceLabel').textContent = state.deviceId;
+        };
+        devList.appendChild(btn);
+      }
+
+      const sesList = $('sessionList');
+      sesList.innerHTML = '';
+      for (const ses of state.sessions) {
+        const btn = document.createElement('button');
+        btn.className = 'item-btn' + (ses.sessionId === state.sessionId ? ' active' : '');
+        btn.innerHTML = `<span class="item-title"></span><span class="item-sub"></span>`;
+        btn.querySelector('.item-title').textContent = ses.title || ses.sessionId;
+        btn.querySelector('.item-sub').textContent = `${ses.deviceId} · ${ses.sessionId}`;
+        btn.onclick = async () => {
+          openDrawer(false);
+          await selectSession(ses.sessionId, false);
+        };
+        sesList.appendChild(btn);
+      }
+      const activeSes = state.sessions.find((s) => s.sessionId === state.sessionId);
+      $('sessionTitle').textContent = activeSes ? (activeSes.title || activeSes.sessionId) : state.sessionId;
+      $('deviceLabel').textContent = state.deviceId || '--';
+    }
+
+    async function createSession(title, deviceId, autoSelect = true) {
+      const sessionId = 's-' + Date.now().toString(36);
+      await apiFetch('/api/v1/sessions', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId, deviceId, title }),
+      });
+      state.sessions = await apiFetch('/api/v1/sessions');
+      state.sessionId = sessionId;
+      state.deviceId = deviceId;
+      persist();
+      renderDrawer();
+      if (autoSelect) await selectSession(sessionId, false);
+    }
+
+    async function coldReplay(channel, afterSeq) {
+      let cursor = afterSeq;
+      let hasMore = true;
+      let loaded = 0;
+      while (hasMore) {
+        const page = await apiFetch(`/api/v1/channels/${encodeURIComponent(channel)}/events?afterSeq=${cursor}&limit=100`);
+        for (const item of page.items || []) {
+          renderEvent(item.id, item.seq, item.payload, true);
+          loaded++;
         }
         cursor = page.nextSeq ?? cursor;
         hasMore = Boolean(page.hasMore);
       }
-      append(`[cold_replay_done] backfilled=${total} nextSeq=${lastSeq}`, 'sys');
+      return loaded;
+    }
+
+    async function selectSession(sessionId, forceReconnect) {
+      const prevSessionId = state.subscribedSessionId;
+      if (prevSessionId && prevSessionId !== sessionId && state.ws && state.ws.readyState === 1) {
+        state.ws.send(JSON.stringify({
+          frameType: 'unsubscribe',
+          channel: `session:${prevSessionId}`,
+        }));
+        state.subscribedSessionId = '';
+      }
+      const ses = state.sessions.find((s) => s.sessionId === sessionId);
+      state.sessionId = sessionId;
+      if (ses && ses.deviceId) state.deviceId = ses.deviceId;
+      state.lastSeq = 0;
+      persist();
+      renderDrawer();
+      clearFeed();
+
+      const sessionCh = `session:${state.sessionId}`;
+      try {
+        const count = await coldReplay(sessionCh, 0);
+        if (count === 0) {
+          feed.innerHTML = '<div class="empty-state" id="emptyState">输入命令或指令发送到本机 Agent</div>';
+        }
+      } catch (e) {
+        appendSys(`历史加载失败: ${e.message}`);
+      }
+
+      if (forceReconnect || !state.ws || state.ws.readyState !== 1) {
+        connectWs();
+      } else {
+        subscribeCurrentSession();
+      }
+    }
+
+    function subscribeCurrentSession() {
+      if (!state.ws || state.ws.readyState !== 1 || !state.sessionId) return;
+      state.subscribedSessionId = state.sessionId;
+      state.ws.send(JSON.stringify({
+        frameType: 'subscribe',
+        channel: `session:${state.sessionId}`,
+        lastSeq: state.lastSeq,
+      }));
+    }
+
+    function buildWsConnectUrl() {
+      const base = state.wsUrl.trim();
+      const sep = base.includes('?') ? '&' : '?';
+      return `${base}${sep}token=${encodeURIComponent(state.token)}`;
+    }
+
+    function clearTimers() {
+      if (state.pingTimer) { clearInterval(state.pingTimer); state.pingTimer = null; }
+      if (state.reconnectTimer) { clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
+    }
+
+    function detachAndCloseWs() {
+      const prev = state.ws;
+      state.ws = null;
+      state.subscribedSessionId = '';
+      if (prev) {
+        prev.onopen = null;
+        prev.onmessage = null;
+        prev.onclose = null;
+        prev.onerror = null;
+        try { prev.close(); } catch {}
+      }
     }
 
     function connectWs() {
-      if (ws) ws.close();
-      const url = document.getElementById('wsUrl').value.trim();
-      const sessionCh = document.getElementById('sessionCh').value.trim();
-      ws = new WebSocket(url);
+      clearTimers();
+      detachAndCloseWs();
+      setStatus('wait', '连接中');
+
+      const ws = new WebSocket(buildWsConnectUrl());
+      state.ws = ws;
+
       ws.onopen = () => {
-        dotEl.classList.add('on');
-        append(`[connected] subscribing ${sessionCh} (lastSeq=${lastSeq})`, 'sys');
-        ws.send(JSON.stringify({ frameType: 'subscribe', channel: sessionCh, lastSeq }));
+        if (state.ws !== ws) return;
+        state.reconnectAttempt = 0;
+        setStatus('on', '在线');
+        subscribeCurrentSession();
+        state.pingTimer = setInterval(() => {
+          if (state.ws === ws && ws.readyState === 1) {
+            ws.send(JSON.stringify({ frameType: 'ping' }));
+          }
+        }, 20000);
       };
-      ws.onmessage = (ev) => {
+
+      ws.onmessage = async (ev) => {
+        if (state.ws !== ws) return;
         const frame = JSON.parse(ev.data);
+        const expectedChannel = `session:${state.sessionId}`;
         if (frame.frameType === 'data') {
-          renderEvent(frame.id, frame.seq, frame.payload);
+          if (frame.channel && frame.channel !== expectedChannel) return;
+          renderEvent(frame.id, frame.seq, frame.payload, false);
           if (frame.ackRequired && frame.id) {
             ws.send(JSON.stringify({ frameType: 'ack', ackId: frame.id }));
           }
-        } else if (frame.frameType === 'caught_up') {
-          append(`[caught_up] ${JSON.stringify(frame.payload)}`, 'sys');
         } else if (frame.frameType === 'reconnect') {
-          append(`[server reconnect] ${JSON.stringify(frame.payload)}`, 'sys');
+          appendSys('网关平滑切换，正在重连...');
+          ws.close();
         } else if (frame.frameType === 'error') {
-          append(`[error] ${JSON.stringify(frame.payload)}`, 'sys');
-          if (frame.payload && frame.payload.code === 'cursor_expired') {
-            coldReplayFromControl(frame.channel || sessionCh);
+          if (frame.channel && frame.channel !== expectedChannel) return;
+          const code = frame.payload?.code;
+          if (code === 'cursor_expired') {
+            appendSys('断点超窗，正在从冷归档补齐...');
+            try { await coldReplay(frame.channel || expectedChannel, state.lastSeq); } catch {}
+          } else if (code === 'unauthorized') {
+            try {
+              await mintToken();
+              ws.close();
+            } catch {
+              showAuth('登录凭证已过期，请重新登录');
+            }
+          } else {
+            appendSys(`错误: ${frame.payload?.message || code || 'unknown'}`);
           }
         }
       };
+
       ws.onclose = () => {
-        dotEl.classList.remove('on');
-        append('[disconnected]', 'sys');
+        if (state.ws !== ws) return;
+        state.ws = null;
+        state.subscribedSessionId = '';
+        clearTimers();
+        setStatus('wait', '重连中');
+        const delay = Math.min(1000 * Math.pow(2, state.reconnectAttempt++), 10000);
+        state.reconnectTimer = setTimeout(async () => {
+          if (state.passcode && state.reconnectAttempt >= 3) {
+            try { await mintToken(); } catch {}
+          }
+          connectWs();
+        }, delay);
+      };
+
+      ws.onerror = () => {
+        if (state.ws !== ws) return;
+        setStatus('', '连接异常');
       };
     }
 
-    function disconnectWs() {
-      if (ws) ws.close();
-    }
-
-    function sendPrompt() {
-      const input = document.getElementById('prompt');
-      const text = input.value.trim();
-      if (!text || !ws || ws.readyState !== 1) return;
-      const daemonCh = document.getElementById('daemonCh').value.trim();
-      const sessionCh = document.getElementById('sessionCh').value.trim();
-      ws.send(JSON.stringify({
+    function sendPrompt(customText) {
+      const text = (customText ?? promptEl.value).trim();
+      if (!text) return;
+      if (!state.ws || state.ws.readyState !== 1) {
+        appendSys('当前离线，正在尝试重连...');
+        connectWs();
+        return;
+      }
+      const runId = 'run-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+      state.ws.send(JSON.stringify({
         frameType: 'data',
-        id: 'ui-' + Date.now(),
-        channel: daemonCh,
+        id: 'ui-' + runId,
+        channel: `daemon:${state.deviceId}`,
         ackRequired: true,
-        payload: { type: 'prompt', sessionChannel: sessionCh, content: text }
+        payload: {
+          type: 'prompt',
+          runId,
+          sessionChannel: `session:${state.sessionId}`,
+          content: text,
+        },
       }));
-      append(text, 'me');
-      input.value = '';
+      appendUserBubble(text);
+      if (customText === undefined) {
+        promptEl.value = '';
+        promptEl.style.height = 'auto';
+      }
     }
 
-    function sendControl(cmd) {
-      if (!ws || ws.readyState !== 1) return;
-      const daemonCh = document.getElementById('daemonCh').value.trim();
-      ws.send(JSON.stringify({
+    function sendStop() {
+      if (!state.ws || state.ws.readyState !== 1 || !state.deviceId) return;
+      state.ws.send(JSON.stringify({
         frameType: 'data',
         id: 'ctrl-' + Date.now(),
-        channel: daemonCh,
+        channel: `daemon:${state.deviceId}`,
         ackRequired: true,
-        payload: { type: 'control', command: cmd }
+        payload: { type: 'control', command: 'stop' },
       }));
-      append(`[control] ${cmd}`, 'sys');
+      appendSys('已发送停止信号');
+    }
+
+    function showAuth(message = '') {
+      authScreen.classList.remove('hidden');
+      $('userIdInput').value = state.userId;
+      $('passcodeInput').value = state.passcode;
+      $('apiUrlInput').value = state.apiBase;
+      $('wsUrlInput').value = state.wsUrl;
+      if (message) {
+        authErr.textContent = message;
+        authErr.classList.add('show');
+      } else {
+        authErr.classList.remove('show');
+      }
+    }
+
+    // Event bindings
+    $('advToggle').onclick = () => {
+      const box = $('advBox');
+      const open = box.classList.toggle('open');
+      $('advToggle').textContent = (open ? '▾' : '▸') + ' 自定义网关地址';
+    };
+
+    authForm.onsubmit = async (e) => {
+      e.preventDefault();
+      authErr.classList.remove('show');
+      $('loginBtn').disabled = true;
+      $('loginBtn').textContent = '连接中...';
+      try {
+        state.userId = $('userIdInput').value.trim();
+        state.passcode = $('passcodeInput').value.trim();
+        if ($('apiUrlInput').value.trim()) state.apiBase = $('apiUrlInput').value.trim();
+        if ($('wsUrlInput').value.trim()) state.wsUrl = $('wsUrlInput').value.trim();
+        await mintToken();
+        authScreen.classList.add('hidden');
+        await loadWorkspace();
+      } catch (err) {
+        authErr.textContent = err.message.includes('401') ? '访问口令错误' : `连接失败: ${err.message}`;
+        authErr.classList.add('show');
+      } finally {
+        $('loginBtn').disabled = false;
+        $('loginBtn').textContent = '连接控制台';
+      }
+    };
+
+    $('menuBtn').onclick = () => openDrawer(true);
+    backdrop.onclick = () => openDrawer(false);
+    $('stopBtn').onclick = sendStop;
+    $('sendBtn').onclick = () => sendPrompt();
+    $('reconnectBtn').onclick = () => { openDrawer(false); connectWs(); };
+    $('logoutBtn').onclick = () => {
+      clearTimers();
+      detachAndCloseWs();
+      state.token = '';
+      state.passcode = '';
+      localStorage.removeItem(STORAGE_KEY);
+      openDrawer(false);
+      showAuth();
+    };
+
+    $('addDeviceBtn').onclick = async () => {
+      const id = prompt('输入设备 ID（如 mac-01）', 'mac-01');
+      if (!id || !id.trim()) return;
+      const name = prompt('设备显示名称', id.trim()) || id.trim();
+      try {
+        await apiFetch('/api/v1/devices', {
+          method: 'POST',
+          body: JSON.stringify({ deviceId: id.trim(), name: name.trim() }),
+        });
+        state.devices = await apiFetch('/api/v1/devices');
+        state.deviceId = id.trim();
+        persist();
+        renderDrawer();
+      } catch (e) {
+        alert('注册失败: ' + e.message);
+      }
+    };
+
+    $('addSessionBtn').onclick = async () => {
+      const title = prompt('新会话名称', '新任务 ' + new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
+      if (!title || !title.trim()) return;
+      openDrawer(false);
+      try {
+        await createSession(title.trim(), state.deviceId, true);
+      } catch (e) {
+        appendSys('新建会话失败: ' + e.message);
+      }
+    };
+
+    $('quickChips').onclick = (e) => {
+      const btn = e.target.closest('.chip');
+      if (!btn) return;
+      sendPrompt(btn.dataset.cmd);
+    };
+
+    promptEl.addEventListener('input', () => {
+      promptEl.style.height = 'auto';
+      promptEl.style.height = Math.min(promptEl.scrollHeight, 120) + 'px';
+    });
+
+    promptEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        sendPrompt();
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.token && (!state.ws || state.ws.readyState >= 2)) {
+        connectWs();
+      }
+    });
+
+    // Bootstrap
+    loadSaved();
+    if (state.token && state.userId) {
+      authScreen.classList.add('hidden');
+      loadWorkspace().catch(async () => {
+        if (state.passcode) {
+          try {
+            await mintToken();
+            await loadWorkspace();
+            return;
+          } catch {}
+        }
+        showAuth('请重新登录');
+      });
+    } else {
+      showAuth();
     }
   </script>
 </body>

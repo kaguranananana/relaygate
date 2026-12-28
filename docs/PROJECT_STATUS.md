@@ -1,6 +1,6 @@
 # RelayGate 项目状态
 
-最后更新：2026-12-28 | 当前分支：`main` | 最新基准：`M3 完成`
+最后更新：2026-12-28 | 当前分支：`main` | 最新基准：`M4 完成`
 
 ## 已完成与实测验证
 
@@ -27,7 +27,13 @@
     - 实验 3（慢消费反压）：35.2 MiB 突发灌入安全丢弃 **556 帧**，Netty Direct Memory 稳态 **12→16 MiB**，同节点健康连接 **160/160（100%）** 无阻塞，重连补齐 **800/800 严格单调有序**，真实首帧 `evictedSeq` + Redis `ZCARD=1,048` 证实异步裁剪与 `cursor_expired` 降级计数；
     - 实验 4（优雅停机 vs SIGKILL）：优雅停机 **10/10** 收到 `RECONNECT`、P99 **309ms** 迁移补发、上行在途 **0/309 丢失（vs 9/300）**、槽位释放 **4.6s vs 25.0s（快 5.5×）**、下游窗口丢帧减少 **99.2%**（5 vs 600）。
   - **已执行验证**：`mvn test` 5 模块 **21/21** 全绿；真实 3 节点集群 `scripts/verify-cluster-m2.mjs` **6/6** 绿；`scripts/bench/run-all.mjs` 4 组自动化实验全部退出码 0；2 轮独立代码审查最终 `No issues found.`。
+- **M4（已完成公网全套分布式集群上线、手机 H5 联调与端到端验收）**
+  - **公网生产编排（[deploy/docker-compose.prod.yml](../deploy/docker-compose.prod.yml) & [deploy/nginx.conf](../deploy/nginx.conf)）**：单台 2C4G 云主机部署完整分布式架构——`Nginx`（`least_conn` 反代 WS + 托管 H5 + 显式 `403` 屏蔽 `/internal/`，开放 `80/8080`）+ **`2 × Gateway`**（`gw-prod-1` / `gw-prod-2`，`bus-mode=kafka`）+ **`Kafka 3.8 KRaft`**（限堆 `256m–384m`）+ `Redis 7` + `MySQL 8` + `relaygate-control`；整机实测稳态内存 **2.3 / 3.4 GiB**（`Swap 0B`），7 容器全部 `healthy`。
+  - **公网访问口令护栏与会话列表 API**：`ControlProperties` 新增 `access-passcode`（非空时对 `/api/v1/auth/token` 做常量时间口令校验，防止公网任意签发 JWT）；新增 `GET /api/v1/sessions`（归属权隔离）；补充 [ControlPasscodeAuthTest.java](../relaygate-control/src/test/java/io/relaygate/control/ControlPasscodeAuthTest.java)。
+  - **手机端 H5 与本机 Daemon 生产增强**：升级 [web-console/index.html](../web-console/index.html)（移动端安全区与 `100dvh` 适配、同源自动连接、口令登录持久化、设备/会话侧滑抽屉、按 `runId` 聚合的流式输出卡片与复制、20s 心跳、断线指数退避重连与 MySQL 冷回源）；升级 [LocalAgentDaemon.java](../relaygate-daemon/src/main/java/io/relaygate/daemon/LocalAgentDaemon.java)（口令自动鉴权与设备注册、20s 心跳保活、断线自动重连并刷新 Token、Shade 单文件可执行 JAR 与 [scripts/start-daemon.sh](../scripts/start-daemon.sh)）。
+  - **公网真实跨节点验收**：实测手机 H5（`8080` 端口）与本机 Mac Daemon 经 Nginx `least_conn` 分别落在 `gw-prod-2` 与 `gw-prod-1`，Redis 槽位租约 `rg:slot:rg.inst.0/1` 正常续租，Prometheus `hop1/hop2` 计数与 `no_local_subscriber=0` 证实真实跨节点 Kafka 两跳精准投递，MySQL 冷回源 5/5 完整，Nginx 重启后 Daemon 1 秒内自动重连恢复。
 
-## 下一步里程碑
+## 后续可选演进
 
-- [ ] **M4**：轻量云主机部署自用 + README 演示图与最终文档收尾。
+- [ ] **产品体验增强**：本机 Daemon 接入 Claude Code / Codex 结构化 JSON 流式会话，手机 H5 升级为自然语言 Markdown 对话界面（告别手动敲 CLI 命令）。
+- [ ] **HTTPS / 域名接入**：绑定备案域名与 TLS 证书支持 `https://` 与 `wss://`。

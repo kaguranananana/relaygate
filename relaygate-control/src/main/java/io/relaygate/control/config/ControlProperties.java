@@ -8,6 +8,7 @@ public class ControlProperties {
     private String jwtSecret = "relaygate-dev-secret-key-change-me-in-production-32bytes";
     private String internalSecret = "relaygate-dev-internal-secret";
     private String adminSecret = "relaygate-dev-admin-secret";
+    private String accessPasscode = "";
     private long tokenTtlSeconds = 86_400;
     private String aclCachePrefix = "rg:acl:";
     private long aclCacheTtlSeconds = 60;
@@ -35,6 +36,14 @@ public class ControlProperties {
 
     public void setAdminSecret(String adminSecret) {
         this.adminSecret = adminSecret;
+    }
+
+    public String getAccessPasscode() {
+        return accessPasscode;
+    }
+
+    public void setAccessPasscode(String accessPasscode) {
+        this.accessPasscode = accessPasscode;
     }
 
     public long getTokenTtlSeconds() {

@@ -62,6 +62,15 @@ class ControlPlaneIntegrationTest {
                 authed(aliceToken, Map.of("sessionId", "s-100", "deviceId", "mac-01", "ownerUserId", "alice", "title", "Refactor")), Map.class);
         assertThat(sesResp.getStatusCode()).isEqualTo(HttpStatus.OK);
 
+        List<Map<String, Object>> aliceSessions = rest.exchange("/api/v1/sessions?deviceId=mac-01",
+                HttpMethod.GET, authed(aliceToken, null), List.class).getBody();
+        assertThat(aliceSessions).hasSize(1);
+        assertThat(aliceSessions.get(0).get("sessionId")).isEqualTo("s-100");
+
+        List<Map<String, Object>> bobSessions = rest.exchange("/api/v1/sessions",
+                HttpMethod.GET, authed(bobToken, null), List.class).getBody();
+        assertThat(bobSessions).isEmpty();
+
         // 2) Cross-user hijack attempt by bob MUST return 403 Forbidden
         ResponseEntity<Map> hijackDev = rest.exchange("/api/v1/devices", HttpMethod.POST,
                 authed(bobToken, Map.of("deviceId", "mac-01", "ownerUserId", "bob", "name", "Stolen")), Map.class);

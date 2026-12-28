@@ -15,6 +15,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Asynchronous bounded batch archiver shipping Daemon output events to {@code relaygate-control}
@@ -26,7 +27,7 @@ public class EventBatchArchiver implements AutoCloseable {
     private static final long FLUSH_INTERVAL_MS = 500;
 
     private final URI batchEndpoint;
-    private final String bearerToken;
+    private final AtomicReference<String> bearerToken;
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
     private final BlockingQueue<Map<String, Object>> queue;
@@ -37,7 +38,7 @@ public class EventBatchArchiver implements AutoCloseable {
                 ? controlBaseUrl.substring(0, controlBaseUrl.length() - 1)
                 : controlBaseUrl;
         this.batchEndpoint = URI.create(normalized + "/api/v1/events/batch");
-        this.bearerToken = bearerToken;
+        this.bearerToken = new AtomicReference<>(bearerToken);
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         this.objectMapper = new ObjectMapper();
         this.queue = new LinkedBlockingQueue<>(4_096);
@@ -47,6 +48,10 @@ public class EventBatchArchiver implements AutoCloseable {
             return t;
         });
         this.flusher.scheduleWithFixedDelay(this::flushBatch, FLUSH_INTERVAL_MS, FLUSH_INTERVAL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    public void updateBearerToken(String token) {
+        this.bearerToken.set(token);
     }
 
     public void enqueue(String channel, long seq, String messageId, String senderId, Object payload, long ts) {
@@ -78,8 +83,9 @@ public class EventBatchArchiver implements AutoCloseable {
                     .timeout(Duration.ofSeconds(3))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body));
-            if (bearerToken != null && !bearerToken.isBlank()) {
-                reqBuilder.header("Authorization", "Bearer " + bearerToken);
+            String token = bearerToken.get();
+            if (token != null && !token.isBlank()) {
+                reqBuilder.header("Authorization", "Bearer " + token);
             }
             HttpResponse<String> resp = httpClient.send(reqBuilder.build(), HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() >= 300) {

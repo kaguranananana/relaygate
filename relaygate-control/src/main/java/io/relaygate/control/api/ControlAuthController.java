@@ -17,6 +17,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.List;
 import java.util.Map;
 
@@ -43,7 +45,7 @@ public class ControlAuthController {
         this.properties = properties;
     }
 
-    public record TokenRequest(String userId, String role, String deviceId) {
+    public record TokenRequest(String userId, String role, String deviceId, String passcode) {
     }
 
     public record RegisterDeviceRequest(String deviceId, String ownerUserId, String name) {
@@ -55,15 +57,21 @@ public class ControlAuthController {
     @PostMapping("/api/v1/auth/token")
     public Map<String, String> issueToken(
             @RequestBody TokenRequest req,
-            @RequestHeader(value = "X-Admin-Secret", required = false) String adminSecret) {
+            @RequestHeader(value = "X-Admin-Secret", required = false) String adminSecret,
+            @RequestHeader(value = "X-Access-Passcode", required = false) String headerPasscode) {
         String userId = (req.userId() == null || req.userId().isBlank()) ? "dev-user" : req.userId().trim();
         String requestedRole = (req.role() == null || req.role().isBlank()) ? "client" : req.role().trim().toLowerCase();
         if ("admin".equals(requestedRole)) {
-            if (adminSecret == null || !adminSecret.equals(properties.getAdminSecret())) {
+            if (!constantTimeEquals(adminSecret, properties.getAdminSecret())) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "admin role requires valid X-Admin-Secret");
             }
         } else if (!"client".equals(requestedRole) && !"daemon".equals(requestedRole)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "unsupported role: " + requestedRole);
+        } else if (properties.getAccessPasscode() != null && !properties.getAccessPasscode().isBlank()) {
+            String provided = (req.passcode() != null && !req.passcode().isBlank()) ? req.passcode() : headerPasscode;
+            if (!constantTimeEquals(provided, properties.getAccessPasscode())) {
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "invalid access passcode");
+            }
         }
         String token = jwtService.issueToken(userId, requestedRole, req.deviceId());
         return Map.of("token", token, "userId", userId, "role", requestedRole);
@@ -123,17 +131,34 @@ public class ControlAuthController {
                 "channel", sessionChannel.value()));
     }
 
+    @GetMapping("/api/v1/sessions")
+    public List<ControlRepository.SessionRecord> listSessions(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam(required = false) String deviceId) {
+        ControlJwtService.Principal principal = jwtService.requireBearer(authorization);
+        return repository.listSessionsByOwner(principal.userId(), deviceId);
+    }
+
     @GetMapping("/internal/v1/acl/check")
     public Map<String, Object> checkAcl(
             @RequestHeader(value = "X-Internal-Secret", required = false) String internalSecret,
             @RequestParam String userId,
             @RequestParam String channel) {
-        if (internalSecret == null || !internalSecret.equals(properties.getInternalSecret())) {
+        if (!constantTimeEquals(internalSecret, properties.getInternalSecret())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "invalid internal secret");
         }
         ChannelName channelName = ChannelName.parse(channel);
         boolean allowed = aclService.isAllowed(userId, channelName);
         return Map.of("userId", userId, "channel", channelName.value(), "allowed", allowed);
+    }
+
+    private static boolean constantTimeEquals(String provided, String expected) {
+        if (provided == null || expected == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                provided.getBytes(StandardCharsets.UTF_8),
+                expected.getBytes(StandardCharsets.UTF_8));
     }
 
     private String resolveOwner(ControlJwtService.Principal principal, String requestedOwner) {
