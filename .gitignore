@@ -1,0 +1,27 @@
+# Maven & Java
+target/
+*.jar
+*.war
+*.class
+.mvn/timing.properties
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.swp
+.DS_Store
+
+# Node & scripts
+node_modules/
+scripts/results/
+
+# Local secrets & env
+.env
+.env.local
+application-local.yml
+
+# Logs & data
+logs/
+*.log
+data/

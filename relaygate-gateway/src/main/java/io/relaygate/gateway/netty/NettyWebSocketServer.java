@@ -1,0 +1,161 @@
+package io.relaygate.gateway.netty;
+
+import io.netty.bootstrap.ServerBootstrap;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelOption;
+import io.netty.channel.EventLoopGroup;
+import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.socket.nio.NioServerSocketChannel;
+import io.relaygate.gateway.auth.JwtTokenService;
+import io.relaygate.gateway.buffer.RingBufferService;
+import io.relaygate.gateway.config.GatewayProperties;
+import io.relaygate.gateway.core.AckTracker;
+import io.relaygate.gateway.core.MessageBus;
+import io.relaygate.gateway.core.SubscriptionRegistry;
+import io.relaygate.protocol.WSEnvelopeCodec;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.SmartLifecycle;
+
+import java.net.InetSocketAddress;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Spring-managed Netty WebSocket server implementing graceful stop:
+ * 1) close serverChannel (stop accepting new connections)
+ * 2) broadcast RECONNECT & drain in-flight upstream frames
+ * 3) gracefully shut down boss/worker EventLoopGroups.
+ */
+public class NettyWebSocketServer implements SmartLifecycle {
+
+    private static final Logger log = LoggerFactory.getLogger(NettyWebSocketServer.class);
+
+    private final GatewayProperties properties;
+    private final ConnectionRegistry connectionRegistry;
+    private final SubscriptionRegistry subscriptionRegistry;
+    private final RingBufferService ringBufferService;
+    private final AckTracker ackTracker;
+    private final MessageBus messageBus;
+    private final WSEnvelopeCodec codec;
+    private final JwtTokenService jwtTokenService;
+
+    private EventLoopGroup bossGroup;
+    private EventLoopGroup workerGroup;
+    private Channel serverChannel;
+    private volatile int boundPort = -1;
+    private volatile boolean running;
+
+    public NettyWebSocketServer(GatewayProperties properties,
+                                ConnectionRegistry connectionRegistry,
+                                SubscriptionRegistry subscriptionRegistry,
+                                RingBufferService ringBufferService,
+                                AckTracker ackTracker,
+                                MessageBus messageBus,
+                                WSEnvelopeCodec codec,
+                                JwtTokenService jwtTokenService) {
+        this.properties = properties;
+        this.connectionRegistry = connectionRegistry;
+        this.subscriptionRegistry = subscriptionRegistry;
+        this.ringBufferService = ringBufferService;
+        this.ackTracker = ackTracker;
+        this.messageBus = messageBus;
+        this.codec = codec;
+        this.jwtTokenService = jwtTokenService;
+    }
+
+    @Override
+    public boolean isAutoStartup() {
+        return properties.getWs().isAutoStart();
+    }
+
+    @Override
+    public void start() {
+        if (running) {
+            return;
+        }
+        GatewayProperties.Ws ws = properties.getWs();
+        bossGroup = new NioEventLoopGroup(1);
+        workerGroup = new NioEventLoopGroup();
+        try {
+            ServerBootstrap bootstrap = new ServerBootstrap()
+                    .group(bossGroup, workerGroup)
+                    .channel(NioServerSocketChannel.class)
+                    .option(ChannelOption.SO_BACKLOG, 1024)
+                    .childOption(ChannelOption.SO_KEEPALIVE, true)
+                    .childHandler(new GatewayWebSocketChannelInitializer(
+                            ws,
+                            connectionRegistry,
+                            subscriptionRegistry,
+                            ringBufferService,
+                            ackTracker,
+                            messageBus,
+                            codec,
+                            jwtTokenService,
+                            properties.getAuth().isRequired()
+                    ));
+            serverChannel = bootstrap.bind(ws.getPort()).sync().channel();
+            boundPort = ((InetSocketAddress) serverChannel.localAddress()).getPort();
+            running = true;
+            log.info("RelayGate Netty WebSocket server started on port={} path={} ringBuffer={}",
+                    boundPort, ws.getPath(), ringBufferService.storageType());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            shutdownGroups();
+            throw new IllegalStateException("interrupted while starting Netty WebSocket server", e);
+        } catch (RuntimeException e) {
+            shutdownGroups();
+            throw e;
+        }
+    }
+
+    @Override
+    public void stop() {
+        if (!running) {
+            return;
+        }
+        running = false;
+        GatewayProperties.Ws ws = properties.getWs();
+
+        if (serverChannel != null) {
+            try {
+                serverChannel.close().sync();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                serverChannel = null;
+            }
+        }
+
+        connectionRegistry.requestReconnectAndCloseAll(
+                "server_shutdown",
+                codec,
+                ws.getShutdownDrainMillis(),
+                ws.getShutdownChannelCloseMillis());
+
+        shutdownGroups();
+        log.info("RelayGate Netty WebSocket server stopped cleanly");
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    public int boundPort() {
+        return boundPort;
+    }
+
+    private void shutdownGroups() {
+        GatewayProperties.Ws ws = properties.getWs();
+        if (bossGroup != null) {
+            bossGroup.shutdownGracefully(ws.getShutdownQuietPeriodMillis(), ws.getShutdownTimeoutMillis(), TimeUnit.MILLISECONDS)
+                    .syncUninterruptibly();
+            bossGroup = null;
+        }
+        if (workerGroup != null) {
+            workerGroup.shutdownGracefully(ws.getShutdownQuietPeriodMillis(), ws.getShutdownTimeoutMillis(), TimeUnit.MILLISECONDS)
+                    .syncUninterruptibly();
+            workerGroup = null;
+        }
+    }
+}

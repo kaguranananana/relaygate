@@ -1,0 +1,42 @@
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+
+relaygate:
+  bus-mode: local
+  ws:
+    port: 8090
+    path: /ws
+    auto-start: true
+    max-frame-bytes: 65536
+    max-message-bytes: 1048576
+    write-buffer-low-water-mark: 1048576
+    write-buffer-high-water-mark: 4194304
+    reader-idle-seconds: 35
+    max-missed-heartbeats: 2
+    http-idle-timeout-seconds: 5
+    shutdown-drain-millis: 3000
+    shutdown-channel-close-millis: 5000
+  ring-buffer:
+    storage: memory
+    key-prefix: "rg:rb:"
+    max-records-per-channel: 1000
+    trim-trigger-threshold: 200
+    trim-batch-size: 200
+    key-ttl-minutes: 60
+  ack:
+    timeout-millis: 30000
+    max-retries: 3
+    scan-interval-millis: 5000
+  auth:
+    required: false
+    jwt-secret: "relaygate-dev-secret-key-change-me-in-production-32bytes"
+    token-ttl-seconds: 86400
+  executor:
+    delivery-stripes: 16
+    stripe-queue-capacity: 4096

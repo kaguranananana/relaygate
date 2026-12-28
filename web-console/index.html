@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RelayGate Console</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --line: #334155; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; background: var(--bg); color: var(--text); height: 100dvh; display: flex; flex-direction: column; }
+    header { padding: 12px 14px; background: var(--card); border-bottom: 1px solid var(--line); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input, button { border-radius: 8px; border: 1px solid var(--line); background: #0b1220; color: var(--text); padding: 8px 10px; font-size: 13px; }
+    button { background: var(--accent); color: #082f49; font-weight: 600; border: none; cursor: pointer; }
+    button.secondary { background: #334155; color: var(--text); }
+    button.danger { background: var(--danger); color: #fff; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--danger); display: inline-block; }
+    .dot.on { background: var(--ok); }
+    #log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+    .msg { padding: 10px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); white-space: pre-wrap; word-break: break-word; }
+    .msg.me { border-color: var(--accent); align-self: flex-end; max-width: 85%; }
+    .msg.sys { color: var(--muted); font-size: 12px; border-style: dashed; }
+    footer { padding: 10px 14px; background: var(--card); border-top: 1px solid var(--line); display: flex; gap: 8px; }
+    #prompt { flex: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="dot" id="dot"></span>
+    <input id="wsUrl" value="ws://localhost:8090/ws" style="flex:1; min-width:170px" />
+    <input id="sessionCh" value="session:demo-1" style="width:140px" />
+    <input id="daemonCh" value="daemon:mac-01" style="width:130px" />
+    <button onclick="connectWs()">连接</button>
+    <button class="secondary" onclick="disconnectWs()">模拟断网</button>
+    <button class="danger" onclick="sendControl('stop')">停止</button>
+  </header>
+  <main id="log"></main>
+  <footer>
+    <input id="prompt" placeholder="给本地 Agent 发送指令..." onkeydown="if(event.key==='Enter')sendPrompt()" />
+    <button onclick="sendPrompt()">发送</button>
+  </footer>
+  <script>
+    let ws = null;
+    let lastSeq = 0;
+    const logEl = document.getElementById('log');
+    const dotEl = document.getElementById('dot');
+
+    function append(text, cls = '') {
+      const div = document.createElement('div');
+      div.className = 'msg ' + cls;
+      div.textContent = text;
+      logEl.appendChild(div);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function connectWs() {
+      if (ws) ws.close();
+      const url = document.getElementById('wsUrl').value.trim();
+      const sessionCh = document.getElementById('sessionCh').value.trim();
+      ws = new WebSocket(url);
+      ws.onopen = () => {
+        dotEl.classList.add('on');
+        append(`[connected] subscribing ${sessionCh} (lastSeq=${lastSeq})`, 'sys');
+        ws.send(JSON.stringify({ frameType: 'subscribe', channel: sessionCh, lastSeq }));
+      };
+      ws.onmessage = (ev) => {
+        const frame = JSON.parse(ev.data);
+        if (frame.frameType === 'data') {
+          if (frame.seq && frame.seq > lastSeq) lastSeq = frame.seq;
+          const text = typeof frame.payload === 'string' ? frame.payload : JSON.stringify(frame.payload);
+          append(`[seq=${frame.seq}] ${text}`);
+          if (frame.ackRequired && frame.id) {
+            ws.send(JSON.stringify({ frameType: 'ack', ackId: frame.id }));
+          }
+        } else if (frame.frameType === 'caught_up') {
+          append(`[caught_up] ${JSON.stringify(frame.payload)}`, 'sys');
+        } else if (frame.frameType === 'reconnect') {
+          append(`[server reconnect] ${JSON.stringify(frame.payload)}`, 'sys');
+        } else if (frame.frameType === 'error') {
+          append(`[error] ${JSON.stringify(frame.payload)}`, 'sys');
+        }
+      };
+      ws.onclose = () => {
+        dotEl.classList.remove('on');
+        append('[disconnected]', 'sys');
+      };
+    }
+
+    function disconnectWs() {
+      if (ws) ws.close();
+    }
+
+    function sendPrompt() {
+      const input = document.getElementById('prompt');
+      const text = input.value.trim();
+      if (!text || !ws || ws.readyState !== 1) return;
+      const daemonCh = document.getElementById('daemonCh').value.trim();
+      const sessionCh = document.getElementById('sessionCh').value.trim();
+      ws.send(JSON.stringify({
+        frameType: 'data',
+        id: 'ui-' + Date.now(),
+        channel: daemonCh,
+        ackRequired: true,
+        payload: { type: 'prompt', sessionChannel: sessionCh, content: text }
+      }));
+      append(text, 'me');
+      input.value = '';
+    }
+
+    function sendControl(cmd) {
+      if (!ws || ws.readyState !== 1) return;
+      const daemonCh = document.getElementById('daemonCh').value.trim();
+      ws.send(JSON.stringify({
+        frameType: 'data',
+        id: 'ctrl-' + Date.now(),
+        channel: daemonCh,
+        ackRequired: true,
+        payload: { type: 'control', command: cmd }
+      }));
+      append(`[control] ${cmd}`, 'sys');
+    }
+  </script>
+</body>
+</html>
