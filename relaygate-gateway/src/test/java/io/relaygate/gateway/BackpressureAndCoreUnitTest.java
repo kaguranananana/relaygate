@@ -46,6 +46,12 @@ class BackpressureAndCoreUnitTest {
         assertThat(accepted).isFalse();
         assertThat(dropped.refCnt()).isEqualTo(0);
         assertThat(ChannelWriteSupport.backpressureDroppedTotal()).isEqualTo(1L);
+
+        // Paced replay write also releases cleanly if peer stays unwritable beyond shared deadline
+        TextWebSocketFrame stalledReplay = new TextWebSocketFrame("stalled-replay");
+        long expiredDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(10);
+        assertThat(ChannelWriteSupport.writeWithBackpressureDeadline(channel, stalledReplay, "replay", expiredDeadline)).isFalse();
+        assertThat(stalledReplay.refCnt()).isEqualTo(0);
         channel.finishAndReleaseAll();
     }
 

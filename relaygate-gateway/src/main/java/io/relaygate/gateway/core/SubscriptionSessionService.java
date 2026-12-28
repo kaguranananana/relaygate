@@ -3,9 +3,12 @@ package io.relaygate.gateway.core;
 import io.relaygate.gateway.auth.ChannelAccessAuthorizer;
 import io.relaygate.gateway.buffer.RingBufferRecord;
 import io.relaygate.gateway.buffer.RingBufferService;
+import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.gateway.netty.ConnectionRegistry;
 import io.relaygate.gateway.routing.ChannelRouteRegistry;
 import io.relaygate.protocol.ChannelName;
+import io.relaygate.protocol.GatewayTransportException;
+import io.relaygate.protocol.TransportErrorCode;
 import io.relaygate.protocol.WSEnvelope;
 import io.relaygate.protocol.WSFrameType;
 
@@ -26,19 +29,22 @@ public class SubscriptionSessionService {
     private final RingBufferService ringBufferService;
     private final AckTracker ackTracker;
     private final ChannelAccessAuthorizer authorizer;
+    private final GatewayMetrics metrics;
 
     public SubscriptionSessionService(ConnectionRegistry connectionRegistry,
                                       SubscriptionRegistry subscriptionRegistry,
                                       ChannelRouteRegistry routeRegistry,
                                       RingBufferService ringBufferService,
                                       AckTracker ackTracker,
-                                      ChannelAccessAuthorizer authorizer) {
+                                      ChannelAccessAuthorizer authorizer,
+                                      GatewayMetrics metrics) {
         this.connectionRegistry = connectionRegistry;
         this.subscriptionRegistry = subscriptionRegistry;
         this.routeRegistry = routeRegistry;
         this.ringBufferService = ringBufferService;
         this.ackTracker = ackTracker;
         this.authorizer = authorizer;
+        this.metrics = metrics;
     }
 
     /**
@@ -53,7 +59,17 @@ public class SubscriptionSessionService {
     }
 
     public List<WSEnvelope> buildReplayFrames(ChannelName channel, long lastSeq) {
-        List<RingBufferRecord> missed = ringBufferService.replay(channel, lastSeq);
+        metrics.incrementReplayTotal();
+        List<RingBufferRecord> missed;
+        try {
+            missed = ringBufferService.replay(channel, lastSeq);
+        } catch (GatewayTransportException e) {
+            if (e.errorCode() == TransportErrorCode.CURSOR_EXPIRED) {
+                metrics.incrementReplayCursorExpired();
+            }
+            throw e;
+        }
+        metrics.incrementReplayFrames(missed.size());
         List<WSEnvelope> frames = new ArrayList<>(missed.size() + 1);
         long fromSeq = 0L;
         long toSeq = lastSeq;

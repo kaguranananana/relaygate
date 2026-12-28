@@ -19,7 +19,7 @@ public class RedisPerChannelSeqGenerator extends PerChannelSeqGenerator {
             local candidate = tonumber(ARGV[1])
             local nextSeq = prev + 1
             if candidate > nextSeq then nextSeq = candidate end
-            redis.call('SET', KEYS[1], tostring(nextSeq), 'PX', tonumber(ARGV[2]))
+            redis.call('SET', KEYS[1], string.format('%.0f', nextSeq), 'PX', tonumber(ARGV[2]))
             return nextSeq
             """;
 

@@ -14,6 +14,7 @@ import io.relaygate.gateway.core.AckTracker;
 import io.relaygate.gateway.core.ChannelAffinityExecutor;
 import io.relaygate.gateway.core.MessageBus;
 import io.relaygate.gateway.core.SubscriptionSessionService;
+import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.protocol.WSEnvelopeCodec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,6 +42,7 @@ public class NettyWebSocketServer implements SmartLifecycle {
     private final ChannelAffinityExecutor lifecycleExecutor;
     private final WSEnvelopeCodec codec;
     private final JwtTokenService jwtTokenService;
+    private final GatewayMetrics metrics;
 
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
@@ -56,7 +58,8 @@ public class NettyWebSocketServer implements SmartLifecycle {
                                 MessageBus messageBus,
                                 ChannelAffinityExecutor lifecycleExecutor,
                                 WSEnvelopeCodec codec,
-                                JwtTokenService jwtTokenService) {
+                                JwtTokenService jwtTokenService,
+                                GatewayMetrics metrics) {
         this.properties = properties;
         this.connectionRegistry = connectionRegistry;
         this.sessionService = sessionService;
@@ -66,6 +69,7 @@ public class NettyWebSocketServer implements SmartLifecycle {
         this.lifecycleExecutor = lifecycleExecutor;
         this.codec = codec;
         this.jwtTokenService = jwtTokenService;
+        this.metrics = metrics;
     }
 
     @Override
@@ -96,6 +100,7 @@ public class NettyWebSocketServer implements SmartLifecycle {
                             lifecycleExecutor,
                             codec,
                             jwtTokenService,
+                            metrics,
                             properties.getAuth().isRequired()
                     ));
             serverChannel = bootstrap.bind(ws.getPort()).sync().channel();
@@ -138,6 +143,9 @@ public class NettyWebSocketServer implements SmartLifecycle {
                 ws.getShutdownChannelCloseMillis());
 
         shutdownGroups();
+        // Drain all channelInactive -> onDisconnect route deregistrations BEFORE Kafka containers
+        // and TopicSlotClaimer.stop() clear claimedTopic, preventing leaked Redis route entries.
+        lifecycleExecutor.close();
         log.info("RelayGate Netty WebSocket server stopped cleanly");
     }
 

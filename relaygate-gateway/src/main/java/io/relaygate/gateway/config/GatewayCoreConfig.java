@@ -21,6 +21,7 @@ import io.relaygate.gateway.core.RedisPerChannelSeqGenerator;
 import io.relaygate.gateway.core.SubscriptionRegistry;
 import io.relaygate.gateway.core.SubscriptionSessionService;
 import io.relaygate.gateway.kafka.BusMode;
+import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.gateway.netty.ChannelWriteSupport;
 import io.relaygate.gateway.netty.ConnectionRegistry;
 import io.relaygate.gateway.netty.NettyMessageDeliveryService;
@@ -53,6 +54,11 @@ public class GatewayCoreConfig {
     @Bean
     public WSEnvelopeCodec wsEnvelopeCodec(ObjectMapper objectMapper) {
         return new WSEnvelopeCodec(objectMapper);
+    }
+
+    @Bean
+    public GatewayMetrics gatewayMetrics(MeterRegistry meterRegistry) {
+        return new GatewayMetrics(meterRegistry);
     }
 
     @Bean
@@ -164,15 +170,17 @@ public class GatewayCoreConfig {
                                                                  ChannelRouteRegistry routeRegistry,
                                                                  RingBufferService ringBufferService,
                                                                  AckTracker ackTracker,
-                                                                 ChannelAccessAuthorizer authorizer) {
+                                                                 ChannelAccessAuthorizer authorizer,
+                                                                 GatewayMetrics metrics) {
         return new SubscriptionSessionService(
-                connectionRegistry, subscriptionRegistry, routeRegistry, ringBufferService, ackTracker, authorizer);
+                connectionRegistry, subscriptionRegistry, routeRegistry, ringBufferService, ackTracker, authorizer, metrics);
     }
 
     @Bean
     public MessageDeliveryService messageDeliveryService(ConnectionRegistry connectionRegistry,
-                                                         WSEnvelopeCodec codec) {
-        return new NettyMessageDeliveryService(connectionRegistry, codec);
+                                                         WSEnvelopeCodec codec,
+                                                         GatewayMetrics metrics) {
+        return new NettyMessageDeliveryService(connectionRegistry, codec, metrics);
     }
 
     @Bean
@@ -182,9 +190,10 @@ public class GatewayCoreConfig {
                                        MessageDeduplicator deduplicator,
                                        PerChannelSeqGenerator seqGenerator,
                                        AckTracker ackTracker,
-                                       MeterRegistry meterRegistry) {
+                                       MeterRegistry meterRegistry,
+                                       GatewayMetrics metrics) {
         return new MessageRouter(ringBufferService, subscriptionRegistry, deliveryService,
-                deduplicator, seqGenerator, ackTracker, meterRegistry);
+                deduplicator, seqGenerator, ackTracker, meterRegistry, metrics);
     }
 
     @Bean
@@ -204,9 +213,10 @@ public class GatewayCoreConfig {
             MessageBus messageBus,
             @Qualifier("lifecycleAffinityExecutor") ChannelAffinityExecutor lifecycleAffinityExecutor,
             WSEnvelopeCodec codec,
-            JwtTokenService jwtTokenService) {
+            JwtTokenService jwtTokenService,
+            GatewayMetrics metrics) {
         return new NettyWebSocketServer(properties, connectionRegistry, sessionService,
-                ringBufferService, ackTracker, messageBus, lifecycleAffinityExecutor, codec, jwtTokenService);
+                ringBufferService, ackTracker, messageBus, lifecycleAffinityExecutor, codec, jwtTokenService, metrics);
     }
 
     @Bean

@@ -15,6 +15,7 @@ import io.relaygate.gateway.core.AckTracker;
 import io.relaygate.gateway.core.ChannelAffinityExecutor;
 import io.relaygate.gateway.core.MessageBus;
 import io.relaygate.gateway.core.SubscriptionSessionService;
+import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.protocol.ChannelName;
 import io.relaygate.protocol.GatewayTransportException;
 import io.relaygate.protocol.TransportErrorCode;
@@ -27,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -51,6 +53,7 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
     private final ChannelAffinityExecutor lifecycleExecutor;
     private final WSEnvelopeCodec codec;
     private final JwtTokenService jwtTokenService;
+    private final GatewayMetrics metrics;
     private final boolean authRequired;
     private final int maxMissedHeartbeats;
 
@@ -61,6 +64,7 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
                                         ChannelAffinityExecutor lifecycleExecutor,
                                         WSEnvelopeCodec codec,
                                         JwtTokenService jwtTokenService,
+                                        GatewayMetrics metrics,
                                         boolean authRequired,
                                         int maxMissedHeartbeats) {
         this.connectionRegistry = connectionRegistry;
@@ -70,6 +74,7 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
         this.lifecycleExecutor = lifecycleExecutor;
         this.codec = codec;
         this.jwtTokenService = jwtTokenService;
+        this.metrics = metrics;
         this.authRequired = authRequired;
         this.maxMissedHeartbeats = maxMissedHeartbeats;
     }
@@ -137,6 +142,7 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
     protected void channelRead0(ChannelHandlerContext ctx, TextWebSocketFrame frame) {
         Channel channel = ctx.channel();
         channel.attr(MISSED_HEARTBEATS).set(0);
+        metrics.recordInboundFrameSize(frame.content().readableBytes());
 
         WSEnvelope envelope;
         try {
@@ -205,6 +211,8 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
         }
     }
 
+    private static final long REPLAY_TOTAL_BUDGET_MILLIS = 3_000L;
+
     private void handleSubscribe(Channel channel, WSEnvelope envelope) {
         ChannelName channelName = ChannelName.parse(envelope.getChannel());
         long latestSeq = sessionService.subscribe(channel.attr(CONNECTOR_ID).get(),
@@ -214,8 +222,16 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
 
         Long lastSeq = envelope.getLastSeq();
         if (lastSeq != null && lastSeq >= 0L) {
+            long replayDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REPLAY_TOTAL_BUDGET_MILLIS);
             for (WSEnvelope frame : sessionService.buildReplayFrames(channelName, lastSeq)) {
-                sendEnvelope(channel, frame, frame.getFrameType() == WSFrameType.CAUGHT_UP ? "caught_up" : "replay");
+                String purpose = frame.getFrameType() == WSFrameType.CAUGHT_UP ? "caught_up" : "replay";
+                if (!ChannelWriteSupport.writeWithBackpressureDeadline(
+                        channel, new TextWebSocketFrame(codec.encode(frame)), purpose, replayDeadlineNanos)) {
+                    log.warn("aborting stalled replay and closing channel connectorId={} channel={}",
+                            channel.attr(CONNECTOR_ID).get(), channelName.value());
+                    channel.close();
+                    return;
+                }
             }
         }
     }
@@ -236,6 +252,7 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
         String userId = channel.attr(USER_ID).get();
         String role = channel.attr(USER_ROLE).get();
         envelope.setSenderId(connectorId);
+        envelope.setServerTimestamp(System.currentTimeMillis());
 
         AtomicInteger pending = channel.attr(PENDING_DATA_TASKS).get();
         if (pending.get() == 0) {

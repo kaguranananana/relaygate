@@ -11,6 +11,7 @@ import io.relaygate.gateway.core.MessageDeduplicator;
 import io.relaygate.gateway.core.MessageRouter;
 import io.relaygate.gateway.core.PerChannelSeqGenerator;
 import io.relaygate.gateway.core.SubscriptionRegistry;
+import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.gateway.routing.ChannelInstanceRoutingService;
 import io.relaygate.gateway.routing.ChannelRouteRegistry;
 import io.relaygate.gateway.routing.InMemoryRoutingRedisStore;
@@ -63,6 +64,7 @@ class TwoHopRoutingPipelineTest {
             routing1.register("conn-mobile-1", sessionCh);
 
             SimpleMeterRegistry meters = new SimpleMeterRegistry();
+            GatewayMetrics metrics = new GatewayMetrics(meters);
             List<String> forwardedTopics = new CopyOnWriteArrayList<>();
             List<WSEnvelope> hop2Inbound = new CopyOnWriteArrayList<>();
 
@@ -76,10 +78,10 @@ class TwoHopRoutingPipelineTest {
                         return targets.size();
                     },
                     new MessageDeduplicator(), new PerChannelSeqGenerator(),
-                    new AckTracker(Duration.ofSeconds(30), 3), meters);
+                    new AckTracker(Duration.ofSeconds(30), 3), meters, metrics);
 
             DeliveryTopicConsumer hop2OnNode0 = new DeliveryTopicConsumer(
-                    node0Router, localSubsNode0, routing0, deliveryExec, codec, false, meters);
+                    node0Router, localSubsNode0, routing0, deliveryExec, codec, false, meters, metrics);
 
             InstanceTopicPublisher publisher = (topic, env) -> {
                 forwardedTopics.add(topic);
@@ -91,7 +93,7 @@ class TwoHopRoutingPipelineTest {
             };
 
             BusRouterConsumer hop1OnNode0 = new BusRouterConsumer(
-                    routing0, node0, publisher, new PerChannelSeqGenerator(), routeExec, codec, false, meters);
+                    routing0, node0, publisher, new PerChannelSeqGenerator(), routeExec, codec, false, meters, metrics);
 
             AtomicInteger ackCount = new AtomicInteger();
             Acknowledgment countingAck = ackCount::incrementAndGet;
@@ -148,7 +150,7 @@ class TwoHopRoutingPipelineTest {
                 }
             };
             BusRouterConsumer hop1BrokenRedis = new BusRouterConsumer(
-                    brokenRegistry, node0, publisher, new PerChannelSeqGenerator(), routeExec, codec, false, meters);
+                    brokenRegistry, node0, publisher, new PerChannelSeqGenerator(), routeExec, codec, false, meters, metrics);
             WSEnvelope redisErrMsg = WSEnvelope.builder(WSFrameType.DATA)
                     .id("m-redis-err").channel(offlineCh).payload(Map.of("delta", "recovered")).build();
             hop1BrokenRedis.processEnvelope(redisErrMsg, countingAck);
@@ -176,10 +178,11 @@ class TwoHopRoutingPipelineTest {
             routing0.register("c-1", ch);
 
             SimpleMeterRegistry meters = new SimpleMeterRegistry();
+            GatewayMetrics metrics = new GatewayMetrics(meters);
             InstanceTopicPublisher failingPublisher = (topic, env) ->
                     CompletableFuture.failedFuture(new RuntimeException("kafka broker down"));
             BusRouterConsumer hop1 = new BusRouterConsumer(
-                    routing0, node0, failingPublisher, new PerChannelSeqGenerator(), routeExec, codec, false, meters);
+                    routing0, node0, failingPublisher, new PerChannelSeqGenerator(), routeExec, codec, false, meters, metrics);
 
             AtomicInteger hop1Acks = new AtomicInteger();
             hop1.processEnvelope(WSEnvelope.builder(WSFrameType.DATA).id("f-1").channel(ch).build(),
@@ -211,9 +214,9 @@ class TwoHopRoutingPipelineTest {
             MessageRouter failingRouter = new MessageRouter(
                     failingRingBuffer, subs, (e, t) -> 0,
                     new MessageDeduplicator(), new PerChannelSeqGenerator(),
-                    new AckTracker(Duration.ofSeconds(30), 3), meters);
+                    new AckTracker(Duration.ofSeconds(30), 3), meters, metrics);
             DeliveryTopicConsumer hop2 = new DeliveryTopicConsumer(
-                    failingRouter, subs, routing0, deliveryExec, codec, false, meters);
+                    failingRouter, subs, routing0, deliveryExec, codec, false, meters, metrics);
 
             AtomicInteger hop2Acks = new AtomicInteger();
             hop2.deliver(WSEnvelope.builder(WSFrameType.DATA).id("f-2").channel(ch).build(),

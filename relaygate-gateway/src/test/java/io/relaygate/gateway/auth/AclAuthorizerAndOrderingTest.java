@@ -2,6 +2,7 @@ package io.relaygate.gateway.auth;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
@@ -13,6 +14,7 @@ import io.relaygate.gateway.core.AckTracker;
 import io.relaygate.gateway.core.ChannelAffinityExecutor;
 import io.relaygate.gateway.core.SubscriptionRegistry;
 import io.relaygate.gateway.core.SubscriptionSessionService;
+import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.gateway.netty.ConnectionRegistry;
 import io.relaygate.gateway.netty.GatewayWebSocketFrameHandler;
 import io.relaygate.gateway.routing.ChannelRouteRegistry;
@@ -114,10 +116,11 @@ class AclAuthorizerAndOrderingTest {
         CountDownLatch bothPublished = new CountDownLatch(2);
 
         try (ChannelAffinityExecutor lifecycleExec = new ChannelAffinityExecutor("test-order", 2, 64)) {
+            GatewayMetrics metrics = new GatewayMetrics(new SimpleMeterRegistry());
             SubscriptionSessionService sessionService = new SubscriptionSessionService(
                     new ConnectionRegistry(), new SubscriptionRegistry(), ChannelRouteRegistry.noOp(),
                     new InMemoryRingBufferService(100), new AckTracker(Duration.ofSeconds(30), 3),
-                    slowColdAuthorizer);
+                    slowColdAuthorizer, metrics);
             GatewayProperties.Auth authCfg = new GatewayProperties.Auth();
             GatewayWebSocketFrameHandler handler = new GatewayWebSocketFrameHandler(
                     new ConnectionRegistry(), sessionService, new AckTracker(Duration.ofSeconds(30), 3),
@@ -125,7 +128,7 @@ class AclAuthorizerAndOrderingTest {
                         publishedOrder.add(env.getId());
                         bothPublished.countDown();
                     },
-                    lifecycleExec, codec, new JwtTokenService(authCfg), false, 2);
+                    lifecycleExec, codec, new JwtTokenService(authCfg), metrics, false, 2);
 
             EmbeddedChannel ch = new EmbeddedChannel(handler);
             ch.pipeline().fireUserEventTriggered(new WebSocketServerProtocolHandler.HandshakeComplete(

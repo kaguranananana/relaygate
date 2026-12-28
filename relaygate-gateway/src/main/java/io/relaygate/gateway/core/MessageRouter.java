@@ -4,6 +4,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.relaygate.gateway.buffer.RingBufferRecord;
 import io.relaygate.gateway.buffer.RingBufferService;
+import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.protocol.ChannelName;
 import io.relaygate.protocol.GatewayTransportException;
 import io.relaygate.protocol.WSEnvelope;
@@ -28,6 +29,7 @@ public class MessageRouter {
     private final MessageDeduplicator deduplicator;
     private final PerChannelSeqGenerator seqGenerator;
     private final AckTracker ackTracker;
+    private final GatewayMetrics metrics;
     private final Counter routedCounter;
     private final Counter duplicateCounter;
 
@@ -37,13 +39,15 @@ public class MessageRouter {
                          MessageDeduplicator deduplicator,
                          PerChannelSeqGenerator seqGenerator,
                          AckTracker ackTracker,
-                         MeterRegistry meterRegistry) {
+                         MeterRegistry meterRegistry,
+                         GatewayMetrics metrics) {
         this.ringBufferService = ringBufferService;
         this.subscriptionRegistry = subscriptionRegistry;
         this.deliveryService = deliveryService;
         this.deduplicator = deduplicator;
         this.seqGenerator = seqGenerator;
         this.ackTracker = ackTracker;
+        this.metrics = metrics;
         this.routedCounter = meterRegistry.counter("relaygate.route.total");
         this.duplicateCounter = meterRegistry.counter("relaygate.route.duplicate");
     }
@@ -75,21 +79,23 @@ public class MessageRouter {
             }
 
             Set<String> subscribers = subscriptionRegistry.findSubscribers(channel.value());
-            if (subscribers.isEmpty()) {
+            List<String> targets = subscribers.isEmpty()
+                    ? List.of()
+                    : subscribers.stream().filter(id -> !id.equals(envelope.getSenderId())).toList();
+            if (targets.isEmpty()) {
+                metrics.incrementNoLocalSubscriber();
                 routedCounter.increment();
                 return;
             }
 
-            // Exclude sender from echoing back to itself if senderId is set
-            List<String> targets = subscribers.stream()
-                    .filter(id -> !id.equals(envelope.getSenderId()))
-                    .toList();
-            if (!targets.isEmpty()) {
-                deliveryService.deliver(envelope, targets);
-                if (envelope.isAckRequired()) {
-                    for (String connectorId : targets) {
-                        ackTracker.track(connectorId, envelope);
-                    }
+            int delivered = deliveryService.deliver(envelope, targets);
+            if (delivered > 0) {
+                metrics.incrementDeliveredFrames(delivered);
+                metrics.recordDeliveryLatencyMillis(System.currentTimeMillis() - serverTs);
+            }
+            if (envelope.isAckRequired()) {
+                for (String connectorId : targets) {
+                    ackTracker.track(connectorId, envelope);
                 }
             }
             routedCounter.increment();

@@ -18,8 +18,16 @@ public class SubscriptionRegistry {
     private final ConcurrentMap<String, Set<String>> connectorToChannels = new ConcurrentHashMap<>();
 
     public void subscribe(String connectorId, String channel) {
-        channelToConnectors.computeIfAbsent(channel, k -> ConcurrentHashMap.newKeySet()).add(connectorId);
-        connectorToChannels.computeIfAbsent(connectorId, k -> ConcurrentHashMap.newKeySet()).add(channel);
+        channelToConnectors.compute(channel, (k, set) -> {
+            Set<String> target = (set != null) ? set : ConcurrentHashMap.newKeySet();
+            target.add(connectorId);
+            return target;
+        });
+        connectorToChannels.compute(connectorId, (k, set) -> {
+            Set<String> target = (set != null) ? set : ConcurrentHashMap.newKeySet();
+            target.add(channel);
+            return target;
+        });
     }
 
     public void unsubscribe(String connectorId, String channel) {

@@ -20,6 +20,7 @@ import io.relaygate.gateway.core.AckTracker;
 import io.relaygate.gateway.core.ChannelAffinityExecutor;
 import io.relaygate.gateway.core.MessageBus;
 import io.relaygate.gateway.core.SubscriptionSessionService;
+import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.protocol.WSEnvelopeCodec;
 
 import java.util.concurrent.TimeUnit;
@@ -41,6 +42,7 @@ public class GatewayWebSocketChannelInitializer extends ChannelInitializer<Socke
     private final ChannelAffinityExecutor lifecycleExecutor;
     private final WSEnvelopeCodec codec;
     private final JwtTokenService jwtTokenService;
+    private final GatewayMetrics metrics;
     private final boolean authRequired;
 
     public GatewayWebSocketChannelInitializer(WsProperties wsConfig,
@@ -51,6 +53,7 @@ public class GatewayWebSocketChannelInitializer extends ChannelInitializer<Socke
                                               ChannelAffinityExecutor lifecycleExecutor,
                                               WSEnvelopeCodec codec,
                                               JwtTokenService jwtTokenService,
+                                              GatewayMetrics metrics,
                                               boolean authRequired) {
         this.wsConfig = wsConfig;
         this.connectionRegistry = connectionRegistry;
@@ -60,6 +63,7 @@ public class GatewayWebSocketChannelInitializer extends ChannelInitializer<Socke
         this.lifecycleExecutor = lifecycleExecutor;
         this.codec = codec;
         this.jwtTokenService = jwtTokenService;
+        this.metrics = metrics;
         this.authRequired = authRequired;
     }
 
@@ -102,6 +106,7 @@ public class GatewayWebSocketChannelInitializer extends ChannelInitializer<Socke
                 lifecycleExecutor,
                 codec,
                 jwtTokenService,
+                metrics,
                 authRequired,
                 wsConfig.getMaxMissedHeartbeats()
         ));

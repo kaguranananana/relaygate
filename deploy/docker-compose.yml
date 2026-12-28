@@ -84,6 +84,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.gateway
+    stop_grace_period: 20s
     depends_on:
       redis:
         condition: service_healthy
@@ -92,6 +93,8 @@ services:
       control:
         condition: service_healthy
     environment:
+      SPRING_PROFILES_ACTIVE: ${RELAYGATE_SPRING_PROFILES:-}
+      RELAYGATE_BENCH_ALLOW_NAIVE_ROUTING: ${RELAYGATE_BENCH_ALLOW_NAIVE_ROUTING:-false}
       RELAYGATE_INSTANCE_ID: gw-1
       RELAYGATE_BUS_MODE: ${RELAYGATE_BUS_MODE:-kafka}
       RELAYGATE_RING_BUFFER_STORAGE: redis
@@ -112,6 +115,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.gateway
+    stop_grace_period: 20s
     depends_on:
       redis:
         condition: service_healthy
@@ -120,6 +124,8 @@ services:
       control:
         condition: service_healthy
     environment:
+      SPRING_PROFILES_ACTIVE: ${RELAYGATE_SPRING_PROFILES:-}
+      RELAYGATE_BENCH_ALLOW_NAIVE_ROUTING: ${RELAYGATE_BENCH_ALLOW_NAIVE_ROUTING:-false}
       RELAYGATE_INSTANCE_ID: gw-2
       RELAYGATE_BUS_MODE: ${RELAYGATE_BUS_MODE:-kafka}
       RELAYGATE_RING_BUFFER_STORAGE: redis
@@ -140,6 +146,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.gateway
+    stop_grace_period: 20s
     depends_on:
       redis:
         condition: service_healthy
@@ -148,6 +155,8 @@ services:
       control:
         condition: service_healthy
     environment:
+      SPRING_PROFILES_ACTIVE: ${RELAYGATE_SPRING_PROFILES:-}
+      RELAYGATE_BENCH_ALLOW_NAIVE_ROUTING: ${RELAYGATE_BENCH_ALLOW_NAIVE_ROUTING:-false}
       RELAYGATE_INSTANCE_ID: gw-3
       RELAYGATE_BUS_MODE: ${RELAYGATE_BUS_MODE:-kafka}
       RELAYGATE_RING_BUFFER_STORAGE: redis

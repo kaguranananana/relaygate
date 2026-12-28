@@ -5,6 +5,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.relaygate.gateway.core.ChannelAffinityExecutor;
 import io.relaygate.gateway.core.MessageRouter;
 import io.relaygate.gateway.core.SubscriptionRegistry;
+import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.gateway.routing.ChannelRouteRegistry;
 import io.relaygate.protocol.ChannelName;
 import io.relaygate.protocol.GatewayTransportException;
@@ -32,6 +33,7 @@ public class DeliveryTopicConsumer implements AcknowledgingMessageListener<Strin
     private final ChannelAffinityExecutor deliveryAffinityExecutor;
     private final WSEnvelopeCodec codec;
     private final boolean earlyAck;
+    private final GatewayMetrics metrics;
     private final Counter deliveredCounter;
     private final Counter failedCounter;
 
@@ -41,19 +43,22 @@ public class DeliveryTopicConsumer implements AcknowledgingMessageListener<Strin
                                  ChannelAffinityExecutor deliveryAffinityExecutor,
                                  WSEnvelopeCodec codec,
                                  boolean earlyAck,
-                                 MeterRegistry meterRegistry) {
+                                 MeterRegistry meterRegistry,
+                                 GatewayMetrics metrics) {
         this.messageRouter = messageRouter;
         this.subscriptionRegistry = subscriptionRegistry;
         this.routeRegistry = routeRegistry;
         this.deliveryAffinityExecutor = deliveryAffinityExecutor;
         this.codec = codec;
         this.earlyAck = earlyAck;
+        this.metrics = metrics;
         this.deliveredCounter = meterRegistry.counter("relaygate.kafka.hop2.delivered");
         this.failedCounter = meterRegistry.counter("relaygate.kafka.hop2.failed");
     }
 
     @Override
     public void onMessage(ConsumerRecord<String, String> record, Acknowledgment ack) {
+        long startNanos = System.nanoTime();
         WSEnvelope envelope;
         try {
             envelope = codec.decode(record.value());
@@ -67,13 +72,18 @@ public class DeliveryTopicConsumer implements AcknowledgingMessageListener<Strin
             ackSafely(ack);
         }
         String affinityKey = envelope.getChannel() != null ? envelope.getChannel() : String.valueOf(record.partition());
-        deliveryAffinityExecutor.execute(affinityKey, () -> deliver(envelope, ack));
+        deliveryAffinityExecutor.execute(affinityKey, () -> deliver(envelope, ack, startNanos));
     }
 
     void deliver(WSEnvelope envelope, Acknowledgment ack) {
+        deliver(envelope, ack, System.nanoTime());
+    }
+
+    void deliver(WSEnvelope envelope, Acknowledgment ack, long startNanos) {
         try {
             messageRouter.route(envelope);
             deliveredCounter.increment();
+            metrics.recordHop2LatencyNanos(System.nanoTime() - startNanos);
             pruneIfOrphanedRoute(envelope.getChannel());
             if (!earlyAck) {
                 ackSafely(ack);

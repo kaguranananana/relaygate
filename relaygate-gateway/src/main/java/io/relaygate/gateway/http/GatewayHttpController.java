@@ -73,6 +73,7 @@ public class GatewayHttpController {
         WSEnvelope envelope = WSEnvelope.builder(WSFrameType.DATA)
                 .id(msgId)
                 .channel(channel)
+                .serverTimestamp(System.currentTimeMillis())
                 .ackRequired(req.ackRequired())
                 .persist(req.persist())
                 .payload(req.payload())

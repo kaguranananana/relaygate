@@ -1,8 +1,10 @@
 package io.relaygate.gateway.netty;
 
+import io.netty.buffer.ByteBufUtil;
 import io.netty.channel.Channel;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.relaygate.gateway.core.MessageDeliveryService;
+import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.protocol.WSEnvelope;
 import io.relaygate.protocol.WSEnvelopeCodec;
 
@@ -17,10 +19,14 @@ public class NettyMessageDeliveryService implements MessageDeliveryService {
 
     private final ConnectionRegistry connectionRegistry;
     private final WSEnvelopeCodec codec;
+    private final GatewayMetrics metrics;
 
-    public NettyMessageDeliveryService(ConnectionRegistry connectionRegistry, WSEnvelopeCodec codec) {
+    public NettyMessageDeliveryService(ConnectionRegistry connectionRegistry,
+                                       WSEnvelopeCodec codec,
+                                       GatewayMetrics metrics) {
         this.connectionRegistry = connectionRegistry;
         this.codec = codec;
+        this.metrics = metrics;
     }
 
     @Override
@@ -29,6 +35,7 @@ public class NettyMessageDeliveryService implements MessageDeliveryService {
             return 0;
         }
         String encoded = codec.encode(envelope);
+        int frameBytes = ByteBufUtil.utf8Bytes(encoded);
         int delivered = 0;
         for (String connectorId : connectorIds) {
             Optional<Channel> channelOpt = connectionRegistry.findChannel(connectorId);
@@ -36,6 +43,7 @@ public class NettyMessageDeliveryService implements MessageDeliveryService {
                 continue;
             }
             if (ChannelWriteSupport.writeIfWritable(channelOpt.get(), new TextWebSocketFrame(encoded), "delivery")) {
+                metrics.recordOutboundFrameSize(frameBytes);
                 delivered++;
             }
         }

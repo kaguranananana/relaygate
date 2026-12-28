@@ -3,6 +3,7 @@ package io.relaygate.gateway.routing;
 import io.relaygate.gateway.config.KafkaRoutingProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.SmartLifecycle;
 
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -21,9 +22,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * this claimer fences the instance by clearing {@code claimedTopic} and firing registered
  * {@code leaseLostListeners} so Hop-2 Kafka consumers stop immediately instead of splitting partitions.</p>
  */
-public class TopicSlotClaimer implements AutoCloseable {
+public class TopicSlotClaimer implements SmartLifecycle, AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(TopicSlotClaimer.class);
+    /** Stop AFTER NettyWebSocketServer (MAX_VALUE) and Kafka containers (MAX_VALUE - 100), while Redis is still live. */
+    private static final int LIFECYCLE_PHASE = Integer.MAX_VALUE - 200;
 
     private final RoutingRedisStore redisStore;
     private final KafkaRoutingProperties properties;
@@ -170,6 +173,31 @@ public class TopicSlotClaimer implements AutoCloseable {
                 log.error("lease-lost fencing listener failed", e);
             }
         }
+    }
+
+    @Override
+    public int getPhase() {
+        return LIFECYCLE_PHASE;
+    }
+
+    @Override
+    public boolean isAutoStartup() {
+        return false;
+    }
+
+    @Override
+    public void start() {
+        claim();
+    }
+
+    @Override
+    public void stop() {
+        close();
+    }
+
+    @Override
+    public boolean isRunning() {
+        return claimedTopic != null;
     }
 
     @Override

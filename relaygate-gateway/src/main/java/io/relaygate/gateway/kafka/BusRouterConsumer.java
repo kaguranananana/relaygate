@@ -4,6 +4,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.relaygate.gateway.core.ChannelAffinityExecutor;
 import io.relaygate.gateway.core.PerChannelSeqGenerator;
+import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.gateway.routing.ChannelRouteRegistry;
 import io.relaygate.gateway.routing.TopicSlotClaimer;
 import io.relaygate.protocol.ChannelName;
@@ -21,18 +22,18 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 
 /**
  * First-hop Kafka router ({@code rg.bus}, shared consumer group across all gateway nodes).
  *
  * <p>Relies on Spring Kafka {@code asyncAcks=true} so off-thread acknowledgments advance
- * partition offsets strictly in order. Never commits offset when Hop-2 forwarding fails.</p>
+ * partition offsets strictly in order. Uses non-blocking {@code whenComplete} callbacks so
+ * channel-affinity stripes never stall on Kafka producer {@code linger.ms}/RTT while still
+ * preserving per-channel FIFO send order and refusing to commit offsets on forwarding failure.</p>
  */
 public class BusRouterConsumer implements AcknowledgingMessageListener<String, String> {
 
     private static final Logger log = LoggerFactory.getLogger(BusRouterConsumer.class);
-    private static final long SEND_TIMEOUT_SECONDS = 5L;
 
     private final ChannelRouteRegistry routeRegistry;
     private final TopicSlotClaimer slotClaimer;
@@ -41,6 +42,7 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
     private final ChannelAffinityExecutor routeAffinityExecutor;
     private final WSEnvelopeCodec codec;
     private final boolean earlyAck;
+    private final GatewayMetrics metrics;
     private final Counter forwardedCounter;
     private final Counter selfFallbackCounter;
     private final Counter lookupFailedCounter;
@@ -52,7 +54,8 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
                              ChannelAffinityExecutor routeAffinityExecutor,
                              WSEnvelopeCodec codec,
                              boolean earlyAck,
-                             MeterRegistry meterRegistry) {
+                             MeterRegistry meterRegistry,
+                             GatewayMetrics metrics) {
         this.routeRegistry = routeRegistry;
         this.slotClaimer = slotClaimer;
         this.instanceTopicPublisher = instanceTopicPublisher;
@@ -60,6 +63,7 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
         this.routeAffinityExecutor = routeAffinityExecutor;
         this.codec = codec;
         this.earlyAck = earlyAck;
+        this.metrics = metrics;
         this.forwardedCounter = meterRegistry.counter("relaygate.kafka.hop1.forwarded");
         this.selfFallbackCounter = meterRegistry.counter("relaygate.kafka.hop1.self_fallback");
         this.lookupFailedCounter = meterRegistry.counter("relaygate.kafka.hop1.route_lookup_failed");
@@ -67,6 +71,7 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
 
     @Override
     public void onMessage(ConsumerRecord<String, String> record, Acknowledgment ack) {
+        long startNanos = System.nanoTime();
         WSEnvelope envelope;
         try {
             envelope = codec.decode(record.value());
@@ -75,14 +80,19 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
             ackSafely(ack);
             return;
         }
+        metrics.incrementHop1Consumed();
         if (earlyAck) {
             ackSafely(ack);
         }
         String affinityKey = envelope.getChannel() != null ? envelope.getChannel() : String.valueOf(record.partition());
-        routeAffinityExecutor.execute(affinityKey, () -> processEnvelope(envelope, ack));
+        routeAffinityExecutor.execute(affinityKey, () -> processEnvelope(envelope, ack, startNanos));
     }
 
     void processEnvelope(WSEnvelope envelope, Acknowledgment ack) {
+        processEnvelope(envelope, ack, System.nanoTime());
+    }
+
+    void processEnvelope(WSEnvelope envelope, Acknowledgment ack, long startNanos) {
         ChannelName channel;
         try {
             channel = ChannelName.parse(envelope.getChannel());
@@ -120,18 +130,28 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
                 }
             }
 
-            if (!pendingSends.isEmpty()) {
-                CompletableFuture.allOf(pendingSends.toArray(new CompletableFuture[0]))
-                        .get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (pendingSends.isEmpty()) {
+                metrics.recordHop1LatencyNanos(System.nanoTime() - startNanos);
+                if (!earlyAck) {
+                    ackSafely(ack);
+                }
+                return;
             }
-            if (!earlyAck) {
-                ackSafely(ack);
-            }
+
+            CompletableFuture.allOf(pendingSends.toArray(new CompletableFuture[0]))
+                    .whenComplete((ignored, ex) -> {
+                        if (ex != null) {
+                            // Do NOT ack on transient forwarding failure so offset never advances past lost frames.
+                            log.error("hop1 routing failed (offset NOT committed) channel={} id={}",
+                                    envelope.getChannel(), envelope.getId(), ex);
+                            return;
+                        }
+                        metrics.recordHop1LatencyNanos(System.nanoTime() - startNanos);
+                        if (!earlyAck) {
+                            ackSafely(ack);
+                        }
+                    });
         } catch (Exception e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            // Do NOT ack on transient forwarding failure so offset never advances past lost frames.
             log.error("hop1 routing failed (offset NOT committed) channel={} id={}",
                     envelope.getChannel(), envelope.getId(), e);
         }

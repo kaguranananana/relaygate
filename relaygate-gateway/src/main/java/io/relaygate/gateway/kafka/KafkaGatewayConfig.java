@@ -8,8 +8,10 @@ import io.relaygate.gateway.core.ChannelAffinityExecutor;
 import io.relaygate.gateway.core.MessageRouter;
 import io.relaygate.gateway.core.PerChannelSeqGenerator;
 import io.relaygate.gateway.core.SubscriptionRegistry;
+import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.gateway.routing.ChannelInstanceRoutingService;
 import io.relaygate.gateway.routing.ChannelRouteRegistry;
+import io.relaygate.gateway.routing.NaiveChannelRoutingService;
 import io.relaygate.gateway.routing.RoutingRedisStore;
 import io.relaygate.gateway.routing.SpringRedisRoutingStore;
 import io.relaygate.gateway.routing.TopicSlotClaimer;
@@ -18,12 +20,13 @@ import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
@@ -77,11 +80,7 @@ public class KafkaGatewayConfig {
 
     @Bean
     @ConditionalOnProperty(prefix = "relaygate", name = "bus-mode", havingValue = "kafka")
-    public RoutingRedisStore routingRedisStore(ObjectProvider<StringRedisTemplate> redisTemplateProvider) {
-        StringRedisTemplate redisTemplate = redisTemplateProvider.getIfAvailable();
-        if (redisTemplate == null) {
-            throw new IllegalStateException("relaygate.bus-mode=kafka requires StringRedisTemplate");
-        }
+    public RoutingRedisStore routingRedisStore(StringRedisTemplate redisTemplate) {
         return new SpringRedisRoutingStore(redisTemplate);
     }
 
@@ -99,6 +98,18 @@ public class KafkaGatewayConfig {
     }
 
     @Bean
+    @Profile("bench-naive-routing")
+    @ConditionalOnExpression("'${relaygate.bus-mode:local}'.equalsIgnoreCase('kafka') && '${relaygate.bench.allow-naive-routing:false}'.equalsIgnoreCase('true')")
+    public ChannelRouteRegistry naiveBenchmarkRouteRegistry(RoutingRedisStore redisStore,
+                                                            TopicSlotClaimer slotClaimer,
+                                                            SubscriptionRegistry subscriptionRegistry,
+                                                            GatewayProperties properties) {
+        return new NaiveChannelRoutingService(
+                redisStore, slotClaimer, subscriptionRegistry, properties.getKafka().getRouteKeyPrefix());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ChannelRouteRegistry.class)
     @ConditionalOnProperty(prefix = "relaygate", name = "bus-mode", havingValue = "kafka")
     public ChannelRouteRegistry channelRouteRegistry(RoutingRedisStore redisStore,
                                                      TopicSlotClaimer slotClaimer,
@@ -120,11 +131,12 @@ public class KafkaGatewayConfig {
             PerChannelSeqGenerator seqGenerator,
             @Qualifier("routeAffinityExecutor") ChannelAffinityExecutor routeAffinityExecutor,
             WSEnvelopeCodec codec,
-            MeterRegistry meterRegistry) {
+            MeterRegistry meterRegistry,
+            GatewayMetrics metrics) {
         KafkaRoutingProperties kafka = properties.getKafka();
         BusRouterConsumer listener = new BusRouterConsumer(
                 routeRegistry, slotClaimer, instanceTopicPublisher, seqGenerator,
-                routeAffinityExecutor, codec, kafka.isEarlyAck(), meterRegistry);
+                routeAffinityExecutor, codec, kafka.isEarlyAck(), meterRegistry, metrics);
         ConcurrentMessageListenerContainer<String, String> container =
                 buildContainer(kafka.getBootstrapServers(), kafka.getBusTopic(), kafka.getBusRouterGroup(), listener);
         slotClaimer.addLeaseLostListener(container::stop);
@@ -141,13 +153,14 @@ public class KafkaGatewayConfig {
             ChannelRouteRegistry routeRegistry,
             @Qualifier("deliveryAffinityExecutor") ChannelAffinityExecutor deliveryAffinityExecutor,
             WSEnvelopeCodec codec,
-            MeterRegistry meterRegistry) {
+            MeterRegistry meterRegistry,
+            GatewayMetrics metrics) {
         KafkaRoutingProperties kafka = properties.getKafka();
         String topic = slotClaimer.claimedTopic();
         String groupId = kafka.getDeliveryGroupPrefix() + topic + "-replica-" + slotClaimer.claimedReplicaIndex();
         DeliveryTopicConsumer listener = new DeliveryTopicConsumer(
                 messageRouter, subscriptionRegistry, routeRegistry,
-                deliveryAffinityExecutor, codec, kafka.isEarlyAck(), meterRegistry);
+                deliveryAffinityExecutor, codec, kafka.isEarlyAck(), meterRegistry, metrics);
         ConcurrentMessageListenerContainer<String, String> container =
                 buildContainer(kafka.getBootstrapServers(), topic, groupId, listener);
         // Fence Hop-2 immediately upon permanent slot lease loss so replacement node owns all partitions.

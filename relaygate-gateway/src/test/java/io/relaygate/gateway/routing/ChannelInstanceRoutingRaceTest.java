@@ -1,6 +1,7 @@
 package io.relaygate.gateway.routing;
 
 import io.relaygate.gateway.config.KafkaRoutingProperties;
+import io.relaygate.gateway.core.SubscriptionRegistry;
 import io.relaygate.protocol.ChannelName;
 import org.junit.jupiter.api.Test;
 
@@ -185,6 +186,55 @@ class ChannelInstanceRoutingRaceTest {
                     .containsExactly("gw-new::conn-live-1");
         } finally {
             crashedNode.close();
+        }
+    }
+
+    @Test
+    void localSubscriptionRegistryNeverOrphansSubscriberUnderConcurrentSwapStorm() throws Exception {
+        SubscriptionRegistry registry = new SubscriptionRegistry();
+        String channel = "ephemeral:bench:local-race";
+        int rounds = 5_000;
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            String holder = "conn-a";
+            String other = "conn-b";
+            registry.subscribe(holder, channel);
+
+            for (int r = 0; r < rounds; r++) {
+                final String cur = holder;
+                final String nxt = other;
+                CountDownLatch go = new CountDownLatch(1);
+                CountDownLatch done = new CountDownLatch(2);
+                pool.execute(() -> {
+                    try {
+                        go.await();
+                        registry.unsubscribe(cur, channel);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        done.countDown();
+                    }
+                });
+                pool.execute(() -> {
+                    try {
+                        go.await();
+                        registry.subscribe(nxt, channel);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        done.countDown();
+                    }
+                });
+                go.countDown();
+                assertThat(done.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(registry.findSubscribers(channel))
+                        .as("round %d lost incoming subscriber %s", r, nxt)
+                        .containsExactly(nxt);
+                holder = nxt;
+                other = cur;
+            }
+        } finally {
+            pool.shutdownNow();
         }
     }
 }
