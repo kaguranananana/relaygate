@@ -1,6 +1,7 @@
 package io.relaygate.gateway;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.relaygate.gateway.auth.ChannelAccessAuthorizer;
 import io.relaygate.gateway.auth.JwtTokenService;
 import io.relaygate.gateway.buffer.InMemoryRingBufferService;
 import io.relaygate.gateway.config.GatewayProperties;
@@ -11,9 +12,11 @@ import io.relaygate.gateway.core.MessageDeduplicator;
 import io.relaygate.gateway.core.MessageRouter;
 import io.relaygate.gateway.core.PerChannelSeqGenerator;
 import io.relaygate.gateway.core.SubscriptionRegistry;
+import io.relaygate.gateway.core.SubscriptionSessionService;
 import io.relaygate.gateway.netty.ConnectionRegistry;
 import io.relaygate.gateway.netty.NettyMessageDeliveryService;
 import io.relaygate.gateway.netty.NettyWebSocketServer;
+import io.relaygate.gateway.routing.ChannelRouteRegistry;
 import io.relaygate.protocol.WSEnvelope;
 import io.relaygate.protocol.WSEnvelopeCodec;
 import io.relaygate.protocol.WSFrameType;
@@ -45,6 +48,7 @@ class GatewayEndToEndTest {
 
     private final WSEnvelopeCodec codec = new WSEnvelopeCodec();
     private ChannelAffinityExecutor affinityExecutor;
+    private ChannelAffinityExecutor lifecycleExecutor;
     private NettyWebSocketServer server;
     private JwtTokenService jwtTokenService;
     private int port;
@@ -71,11 +75,15 @@ class GatewayEndToEndTest {
                 ringBuffer, subscriptionRegistry, deliveryService,
                 new MessageDeduplicator(), new PerChannelSeqGenerator(), ackTracker, meters);
         affinityExecutor = new ChannelAffinityExecutor("e2e-delivery", 4, 256);
+        lifecycleExecutor = new ChannelAffinityExecutor("e2e-lifecycle", 4, 256);
         LocalMessageBus bus = new LocalMessageBus(affinityExecutor, router);
+        SubscriptionSessionService sessionService = new SubscriptionSessionService(
+                connectionRegistry, subscriptionRegistry, ChannelRouteRegistry.noOp(),
+                ringBuffer, ackTracker, ChannelAccessAuthorizer.allowAll());
 
         server = new NettyWebSocketServer(
-                props, connectionRegistry, subscriptionRegistry, ringBuffer,
-                ackTracker, bus, codec, jwtTokenService);
+                props, connectionRegistry, sessionService, ringBuffer,
+                ackTracker, bus, lifecycleExecutor, codec, jwtTokenService);
         server.start();
         port = server.boundPort();
     }
@@ -84,6 +92,9 @@ class GatewayEndToEndTest {
     void tearDown() {
         if (server != null && server.isRunning()) {
             server.stop();
+        }
+        if (lifecycleExecutor != null) {
+            lifecycleExecutor.close();
         }
         if (affinityExecutor != null) {
             affinityExecutor.close();

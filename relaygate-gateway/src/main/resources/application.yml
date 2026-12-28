@@ -29,6 +29,29 @@ relaygate:
     trim-trigger-threshold: 200
     trim-batch-size: 200
     key-ttl-minutes: 60
+  kafka:
+    bootstrap-servers: "localhost:9092"
+    bus-topic: "rg.bus"
+    bus-router-group: "rg-bus-router"
+    broadcast-group-prefix: "rg-bus-broadcast-"
+    delivery-group-prefix: "rg-delivery-"
+    instance-topic-pool:
+      - "rg.inst.0"
+      - "rg.inst.1"
+      - "rg.inst.2"
+    replicas-per-topic: 1
+    slot-key-prefix: "rg:slot:"
+    slot-lease-millis: 30000
+    slot-renew-interval-millis: 10000
+    route-key-prefix: "rg:route:"
+    seq-key-prefix: "rg:seq:"
+    early-ack: false
+  control:
+    base-url: ""
+    acl-enforced: false
+    acl-cache-prefix: "rg:acl:"
+    acl-cache-ttl-seconds: 60
+    http-timeout-millis: 1500
   ack:
     timeout-millis: 30000
     max-retries: 3
@@ -38,5 +61,6 @@ relaygate:
     jwt-secret: "relaygate-dev-secret-key-change-me-in-production-32bytes"
     token-ttl-seconds: 86400
   executor:
+    route-stripes: 16
     delivery-stripes: 16
     stripe-queue-capacity: 4096

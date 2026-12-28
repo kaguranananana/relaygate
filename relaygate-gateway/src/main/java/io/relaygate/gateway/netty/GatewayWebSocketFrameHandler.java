@@ -9,12 +9,12 @@ import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
 import io.netty.handler.timeout.IdleState;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.util.AttributeKey;
+import io.relaygate.gateway.auth.ChannelAccessAuthorizer;
 import io.relaygate.gateway.auth.JwtTokenService;
-import io.relaygate.gateway.buffer.RingBufferRecord;
-import io.relaygate.gateway.buffer.RingBufferService;
 import io.relaygate.gateway.core.AckTracker;
+import io.relaygate.gateway.core.ChannelAffinityExecutor;
 import io.relaygate.gateway.core.MessageBus;
-import io.relaygate.gateway.core.SubscriptionRegistry;
+import io.relaygate.gateway.core.SubscriptionSessionService;
 import io.relaygate.protocol.ChannelName;
 import io.relaygate.protocol.GatewayTransportException;
 import io.relaygate.protocol.TransportErrorCode;
@@ -27,10 +27,11 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Per-connection Netty frame handler managing authentication, heartbeat liveness,
- * channel subscription + RingBuffer replay, upstream DATA publishing, and ACK handling.
+ * Per-connection Netty frame handler delegating IO-bound lifecycle work onto a per-connector
+ * affinity executor so Netty EventLoops remain non-blocking while preserving strict per-connection FIFO order.
  */
 public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<TextWebSocketFrame> {
 
@@ -38,33 +39,35 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
 
     static final AttributeKey<String> CONNECTOR_ID = AttributeKey.valueOf("rgConnectorId");
     static final AttributeKey<String> USER_ID = AttributeKey.valueOf("rgUserId");
+    static final AttributeKey<String> USER_ROLE = AttributeKey.valueOf("rgUserRole");
     static final AttributeKey<Boolean> AUTHENTICATED = AttributeKey.valueOf("rgAuthenticated");
     static final AttributeKey<Integer> MISSED_HEARTBEATS = AttributeKey.valueOf("rgMissedHeartbeats");
+    static final AttributeKey<AtomicInteger> PENDING_DATA_TASKS = AttributeKey.valueOf("rgPendingDataTasks");
 
     private final ConnectionRegistry connectionRegistry;
-    private final SubscriptionRegistry subscriptionRegistry;
-    private final RingBufferService ringBufferService;
+    private final SubscriptionSessionService sessionService;
     private final AckTracker ackTracker;
     private final MessageBus messageBus;
+    private final ChannelAffinityExecutor lifecycleExecutor;
     private final WSEnvelopeCodec codec;
     private final JwtTokenService jwtTokenService;
     private final boolean authRequired;
     private final int maxMissedHeartbeats;
 
     public GatewayWebSocketFrameHandler(ConnectionRegistry connectionRegistry,
-                                        SubscriptionRegistry subscriptionRegistry,
-                                        RingBufferService ringBufferService,
+                                        SubscriptionSessionService sessionService,
                                         AckTracker ackTracker,
                                         MessageBus messageBus,
+                                        ChannelAffinityExecutor lifecycleExecutor,
                                         WSEnvelopeCodec codec,
                                         JwtTokenService jwtTokenService,
                                         boolean authRequired,
                                         int maxMissedHeartbeats) {
         this.connectionRegistry = connectionRegistry;
-        this.subscriptionRegistry = subscriptionRegistry;
-        this.ringBufferService = ringBufferService;
+        this.sessionService = sessionService;
         this.ackTracker = ackTracker;
         this.messageBus = messageBus;
+        this.lifecycleExecutor = lifecycleExecutor;
         this.codec = codec;
         this.jwtTokenService = jwtTokenService;
         this.authRequired = authRequired;
@@ -85,43 +88,42 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
     }
 
     private void onHandshakeComplete(Channel channel, WebSocketServerProtocolHandler.HandshakeComplete handshake) {
-        // Remove HTTP-stage idle guard once upgraded to WebSocket
         if (channel.pipeline().get(GatewayWebSocketChannelInitializer.HTTP_IDLE_HANDLER) != null) {
             channel.pipeline().remove(GatewayWebSocketChannelInitializer.HTTP_IDLE_HANDLER);
         }
         String connectorId = "conn-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         channel.attr(CONNECTOR_ID).set(connectorId);
         channel.attr(MISSED_HEARTBEATS).set(0);
+        channel.attr(PENDING_DATA_TASKS).set(new AtomicInteger(0));
 
         String queryToken = extractQueryToken(handshake.requestUri());
         if (queryToken != null) {
             try {
                 JwtTokenService.Principal principal = jwtTokenService.verify(queryToken);
-                markAuthenticated(channel, connectorId, principal.userId());
+                markAuthenticated(channel, connectorId, principal.userId(), principal.role());
             } catch (GatewayTransportException e) {
                 sendError(channel, e.errorCode(), e.getMessage(), null);
                 channel.close();
                 return;
             }
         } else if (!authRequired) {
-            markAuthenticated(channel, connectorId, "anonymous");
+            markAuthenticated(channel, connectorId, "anonymous", "client");
         } else {
             channel.attr(AUTHENTICATED).set(false);
             connectionRegistry.addChannel(channel);
         }
-        log.debug("ws handshake complete connectorId={} remote={}", connectorId, channel.remoteAddress());
     }
 
-    private void markAuthenticated(Channel channel, String connectorId, String userId) {
+    private void markAuthenticated(Channel channel, String connectorId, String userId, String role) {
         channel.attr(USER_ID).set(userId);
+        channel.attr(USER_ROLE).set(role);
         channel.attr(AUTHENTICATED).set(true);
         connectionRegistry.addChannel(channel);
         connectionRegistry.register(connectorId, channel);
     }
 
     private void onReaderIdle(Channel channel) {
-        Integer missed = channel.attr(MISSED_HEARTBEATS).get();
-        int next = (missed == null ? 0 : missed) + 1;
+        int next = (channel.attr(MISSED_HEARTBEATS).get() == null ? 0 : channel.attr(MISSED_HEARTBEATS).get()) + 1;
         if (next >= maxMissedHeartbeats) {
             log.info("heartbeat timeout, closing channel connectorId={} missed={}",
                     channel.attr(CONNECTOR_ID).get(), next);
@@ -143,12 +145,10 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
             sendError(channel, e.errorCode(), e.getMessage(), null);
             return;
         }
-
         if (envelope.getFrameType() == WSFrameType.AUTH) {
             handleAuth(channel, envelope);
             return;
         }
-
         if (!Boolean.TRUE.equals(channel.attr(AUTHENTICATED).get())) {
             sendError(channel, TransportErrorCode.UNAUTHORIZED, "authentication required before sending frames", null);
             return;
@@ -156,9 +156,10 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
 
         try {
             switch (envelope.getFrameType()) {
-                case PING -> handlePing(channel);
-                case SUBSCRIBE -> handleSubscribe(channel, envelope);
-                case UNSUBSCRIBE -> handleUnsubscribe(channel, envelope);
+                case PING -> sendEnvelope(channel, WSEnvelope.builder(WSFrameType.PONG)
+                        .serverTimestamp(System.currentTimeMillis()).build(), "pong");
+                case SUBSCRIBE -> dispatchLifecycle(channel, envelope.getChannel(), () -> handleSubscribe(channel, envelope));
+                case UNSUBSCRIBE -> dispatchLifecycle(channel, envelope.getChannel(), () -> handleUnsubscribe(channel, envelope));
                 case DATA -> handleData(channel, envelope);
                 case ACK -> handleAck(channel, envelope);
                 default -> sendError(channel, TransportErrorCode.INVALID_FRAME,
@@ -173,23 +174,30 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
         }
     }
 
-    @SuppressWarnings("unchecked")
+    private void dispatchLifecycle(Channel channel, String targetChannel, Runnable action) {
+        String connectorId = channel.attr(CONNECTOR_ID).get();
+        lifecycleExecutor.execute(connectorId, () -> {
+            try {
+                action.run();
+            } catch (GatewayTransportException e) {
+                sendError(channel, e.errorCode(), e.getMessage(), e.channel() != null ? e.channel() : targetChannel);
+            } catch (Exception e) {
+                log.error("lifecycle task failed connectorId={} channel={}", connectorId, targetChannel, e);
+                sendError(channel, TransportErrorCode.INTERNAL_ERROR, "internal gateway error", targetChannel);
+            }
+        });
+    }
+
     private void handleAuth(Channel channel, WSEnvelope envelope) {
-        String token = null;
-        if (envelope.getPayload() instanceof Map<?, ?> map) {
-            Object raw = map.get("token");
-            token = raw == null ? null : String.valueOf(raw);
-        }
+        String token = (envelope.getPayload() instanceof Map<?, ?> map && map.get("token") != null)
+                ? String.valueOf(map.get("token")) : null;
         try {
             JwtTokenService.Principal principal = jwtTokenService.verify(token);
             String connectorId = channel.attr(CONNECTOR_ID).get();
-            markAuthenticated(channel, connectorId, principal.userId());
+            markAuthenticated(channel, connectorId, principal.userId(), principal.role());
             sendEnvelope(channel, WSEnvelope.builder(WSFrameType.AUTH_OK)
                     .serverTimestamp(System.currentTimeMillis())
-                    .payload(Map.of(
-                            "connectorId", connectorId,
-                            "userId", principal.userId(),
-                            "role", principal.role()))
+                    .payload(Map.of("connectorId", connectorId, "userId", principal.userId(), "role", principal.role()))
                     .build(), "auth_ok");
         } catch (GatewayTransportException e) {
             sendError(channel, e.errorCode(), e.getMessage(), null);
@@ -197,88 +205,73 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
         }
     }
 
-    private void handlePing(Channel channel) {
-        sendEnvelope(channel, WSEnvelope.builder(WSFrameType.PONG)
-                .serverTimestamp(System.currentTimeMillis())
-                .build(), "pong");
-    }
-
     private void handleSubscribe(Channel channel, WSEnvelope envelope) {
         ChannelName channelName = ChannelName.parse(envelope.getChannel());
-        String connectorId = channel.attr(CONNECTOR_ID).get();
-
-        subscriptionRegistry.subscribe(connectorId, channelName.value());
-        long latestSeq = ringBufferService.latestSeq(channelName);
-
+        long latestSeq = sessionService.subscribe(channel.attr(CONNECTOR_ID).get(),
+                channel.attr(USER_ID).get(), channel.attr(USER_ROLE).get(), channelName);
         sendEnvelope(channel, WSEnvelope.builder(WSFrameType.SUBSCRIBED)
-                .channel(channelName)
-                .seq(latestSeq)
-                .serverTimestamp(System.currentTimeMillis())
-                .build(), "subscribed");
+                .channel(channelName).seq(latestSeq).serverTimestamp(System.currentTimeMillis()).build(), "subscribed");
 
         Long lastSeq = envelope.getLastSeq();
         if (lastSeq != null && lastSeq >= 0L) {
-            List<RingBufferRecord> missed = ringBufferService.replay(channelName, lastSeq);
-            long fromSeq = 0L;
-            long toSeq = lastSeq;
-            for (RingBufferRecord record : missed) {
-                if (fromSeq == 0L) {
-                    fromSeq = record.seq();
-                }
-                toSeq = record.seq();
-                sendEnvelope(channel, WSEnvelope.builder(WSFrameType.DATA)
-                        .id(record.messageId())
-                        .channel(record.channel())
-                        .seq(record.seq())
-                        .serverTimestamp(record.serverTimestamp())
-                        .ackRequired(record.ackRequired())
-                        .payload(record.payload())
-                        .build(), "replay");
+            for (WSEnvelope frame : sessionService.buildReplayFrames(channelName, lastSeq)) {
+                sendEnvelope(channel, frame, frame.getFrameType() == WSFrameType.CAUGHT_UP ? "caught_up" : "replay");
             }
-            sendEnvelope(channel, WSEnvelope.builder(WSFrameType.CAUGHT_UP)
-                    .channel(channelName)
-                    .serverTimestamp(System.currentTimeMillis())
-                    .payload(Map.of("fromSeq", fromSeq, "toSeq", toSeq, "count", missed.size()))
-                    .build(), "caught_up");
         }
     }
 
     private void handleUnsubscribe(Channel channel, WSEnvelope envelope) {
         ChannelName channelName = ChannelName.parse(envelope.getChannel());
-        String connectorId = channel.attr(CONNECTOR_ID).get();
-        subscriptionRegistry.unsubscribe(connectorId, channelName.value());
+        sessionService.unsubscribe(channel.attr(CONNECTOR_ID).get(), channelName);
         sendEnvelope(channel, WSEnvelope.builder(WSFrameType.UNSUBSCRIBED)
-                .channel(channelName)
-                .serverTimestamp(System.currentTimeMillis())
-                .build(), "unsubscribed");
+                .channel(channelName).serverTimestamp(System.currentTimeMillis()).build(), "unsubscribed");
     }
 
     private void handleData(Channel channel, WSEnvelope envelope) {
-        ChannelName.parse(envelope.getChannel());
+        ChannelName channelName = ChannelName.parse(envelope.getChannel());
         if (envelope.getId() == null || envelope.getId().isBlank()) {
             envelope.setId("msg-" + UUID.randomUUID());
         }
         String connectorId = channel.attr(CONNECTOR_ID).get();
+        String userId = channel.attr(USER_ID).get();
+        String role = channel.attr(USER_ROLE).get();
         envelope.setSenderId(connectorId);
-        messageBus.publish(envelope);
+
+        AtomicInteger pending = channel.attr(PENDING_DATA_TASKS).get();
+        if (pending.get() == 0) {
+            ChannelAccessAuthorizer.LocalDecision local = sessionService.checkPublishAuthLocally(userId, role, channelName);
+            if (local == ChannelAccessAuthorizer.LocalDecision.ALLOWED) {
+                messageBus.publish(envelope);
+                return;
+            }
+            if (local == ChannelAccessAuthorizer.LocalDecision.DENIED) {
+                throw GatewayTransportException.unauthorized("access denied for channel " + channelName.value());
+            }
+        }
+        // Cold ACL miss OR earlier frame still queued on lifecycle stripe -> preserve strict FIFO order off EventLoop.
+        pending.incrementAndGet();
+        dispatchLifecycle(channel, channelName.value(), () -> {
+            try {
+                sessionService.authorizePublish(userId, role, channelName);
+                messageBus.publish(envelope);
+            } finally {
+                pending.decrementAndGet();
+            }
+        });
     }
 
     private void handleAck(Channel channel, WSEnvelope envelope) {
         if (envelope.getAckId() == null || envelope.getAckId().isBlank()) {
             throw GatewayTransportException.invalidFrame("ACK frame requires ackId");
         }
-        String connectorId = channel.attr(CONNECTOR_ID).get();
-        ackTracker.acknowledge(envelope.getAckId(), connectorId);
+        ackTracker.acknowledge(envelope.getAckId(), channel.attr(CONNECTOR_ID).get());
     }
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         String connectorId = ctx.channel().attr(CONNECTOR_ID).get();
         if (connectorId != null) {
-            subscriptionRegistry.unsubscribeAll(connectorId);
-            ackTracker.removeByConnector(connectorId);
-            connectionRegistry.unregister(connectorId);
-            log.debug("ws disconnected connectorId={}", connectorId);
+            lifecycleExecutor.execute(connectorId, () -> sessionService.onDisconnect(connectorId));
         }
         super.channelInactive(ctx);
     }
@@ -291,24 +284,20 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
     }
 
     private void sendEnvelope(Channel channel, WSEnvelope envelope, String purpose) {
-        String json = codec.encode(envelope);
-        ChannelWriteSupport.writeIfWritable(channel, new TextWebSocketFrame(json), purpose);
+        ChannelWriteSupport.writeIfWritable(channel, new TextWebSocketFrame(codec.encode(envelope)), purpose);
     }
 
     private void sendError(Channel channel, TransportErrorCode code, String message, String targetChannel) {
         sendEnvelope(channel, WSEnvelope.builder(WSFrameType.ERROR)
-                .channel(targetChannel)
-                .serverTimestamp(System.currentTimeMillis())
-                .payload(Map.of("code", code.code(), "message", message))
-                .build(), "error");
+                .channel(targetChannel).serverTimestamp(System.currentTimeMillis())
+                .payload(Map.of("code", code.code(), "message", message)).build(), "error");
     }
 
     private static String extractQueryToken(String uri) {
         if (uri == null || !uri.contains("?")) {
             return null;
         }
-        QueryStringDecoder decoder = new QueryStringDecoder(uri);
-        List<String> values = decoder.parameters().get("token");
+        List<String> values = new QueryStringDecoder(uri).parameters().get("token");
         if (values == null || values.isEmpty()) {
             return null;
         }

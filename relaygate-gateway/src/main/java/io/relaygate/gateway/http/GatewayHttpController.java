@@ -2,13 +2,16 @@ package io.relaygate.gateway.http;
 
 import io.relaygate.gateway.auth.JwtTokenService;
 import io.relaygate.gateway.buffer.RingBufferService;
+import io.relaygate.gateway.config.GatewayProperties;
 import io.relaygate.gateway.core.MessageBus;
 import io.relaygate.gateway.core.SubscriptionRegistry;
 import io.relaygate.gateway.netty.ChannelWriteSupport;
 import io.relaygate.gateway.netty.ConnectionRegistry;
+import io.relaygate.gateway.routing.TopicSlotClaimer;
 import io.relaygate.protocol.ChannelName;
 import io.relaygate.protocol.WSEnvelope;
 import io.relaygate.protocol.WSFrameType;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -16,32 +19,39 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * HTTP ingest and operational endpoints for Control Plane publishing and quick token issuance.
+ * HTTP ingest and operational endpoints for Control Plane publishing, stats, and quick token issuance.
  */
 @RestController
 @RequestMapping("/api/v1")
 public class GatewayHttpController {
 
+    private final GatewayProperties properties;
     private final MessageBus messageBus;
     private final JwtTokenService jwtTokenService;
     private final ConnectionRegistry connectionRegistry;
     private final SubscriptionRegistry subscriptionRegistry;
     private final RingBufferService ringBufferService;
+    private final ObjectProvider<TopicSlotClaimer> slotClaimerProvider;
 
-    public GatewayHttpController(MessageBus messageBus,
+    public GatewayHttpController(GatewayProperties properties,
+                                 MessageBus messageBus,
                                  JwtTokenService jwtTokenService,
                                  ConnectionRegistry connectionRegistry,
                                  SubscriptionRegistry subscriptionRegistry,
-                                 RingBufferService ringBufferService) {
+                                 RingBufferService ringBufferService,
+                                 ObjectProvider<TopicSlotClaimer> slotClaimerProvider) {
+        this.properties = properties;
         this.messageBus = messageBus;
         this.jwtTokenService = jwtTokenService;
         this.connectionRegistry = connectionRegistry;
         this.subscriptionRegistry = subscriptionRegistry;
         this.ringBufferService = ringBufferService;
+        this.slotClaimerProvider = slotClaimerProvider;
     }
 
     public record PublishHttpRequest(
@@ -83,12 +93,17 @@ public class GatewayHttpController {
 
     @GetMapping("/stats")
     public Map<String, Object> stats() {
-        return Map.of(
-                "activeConnections", connectionRegistry.activeConnectionCount(),
-                "activeChannels", subscriptionRegistry.activeChannelCount(),
-                "ringBufferStorage", ringBufferService.storageType(),
-                "outboundAccepted", ChannelWriteSupport.acceptedTotal(),
-                "outboundBackpressureDropped", ChannelWriteSupport.backpressureDroppedTotal()
-        );
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("instanceId", properties.getInstanceId());
+        result.put("busMode", properties.getBusMode());
+        TopicSlotClaimer claimer = slotClaimerProvider.getIfAvailable();
+        result.put("claimedTopic", claimer != null ? claimer.claimedTopic() : null);
+        result.put("slotLeaseHealthy", claimer != null && claimer.isLeaseHealthy());
+        result.put("activeConnections", connectionRegistry.activeConnectionCount());
+        result.put("activeChannels", subscriptionRegistry.activeChannelCount());
+        result.put("ringBufferStorage", ringBufferService.storageType());
+        result.put("outboundAccepted", ChannelWriteSupport.acceptedTotal());
+        result.put("outboundBackpressureDropped", ChannelWriteSupport.backpressureDroppedTotal());
+        return result;
     }
 }

@@ -3,7 +3,9 @@ package io.relaygate.gateway.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.relaygate.gateway.auth.ChannelAccessAuthorizer;
 import io.relaygate.gateway.auth.JwtTokenService;
+import io.relaygate.gateway.auth.RedisBackedChannelAccessAuthorizer;
 import io.relaygate.gateway.buffer.InMemoryRingBufferService;
 import io.relaygate.gateway.buffer.RedisRingBufferService;
 import io.relaygate.gateway.buffer.RingBufferService;
@@ -15,13 +17,20 @@ import io.relaygate.gateway.core.MessageDeduplicator;
 import io.relaygate.gateway.core.MessageDeliveryService;
 import io.relaygate.gateway.core.MessageRouter;
 import io.relaygate.gateway.core.PerChannelSeqGenerator;
+import io.relaygate.gateway.core.RedisPerChannelSeqGenerator;
 import io.relaygate.gateway.core.SubscriptionRegistry;
+import io.relaygate.gateway.core.SubscriptionSessionService;
+import io.relaygate.gateway.kafka.BusMode;
 import io.relaygate.gateway.netty.ChannelWriteSupport;
 import io.relaygate.gateway.netty.ConnectionRegistry;
 import io.relaygate.gateway.netty.NettyMessageDeliveryService;
 import io.relaygate.gateway.netty.NettyWebSocketServer;
+import io.relaygate.gateway.routing.ChannelRouteRegistry;
 import io.relaygate.protocol.WSEnvelopeCodec;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -35,6 +44,11 @@ import java.time.Duration;
 @EnableScheduling
 @EnableConfigurationProperties(GatewayProperties.class)
 public class GatewayCoreConfig {
+
+    @Bean
+    public BusMode busMode(GatewayProperties properties) {
+        return BusMode.parse(properties.getBusMode());
+    }
 
     @Bean
     public WSEnvelopeCodec wsEnvelopeCodec(ObjectMapper objectMapper) {
@@ -65,7 +79,17 @@ public class GatewayCoreConfig {
     }
 
     @Bean
-    public PerChannelSeqGenerator perChannelSeqGenerator() {
+    public PerChannelSeqGenerator perChannelSeqGenerator(GatewayProperties properties,
+                                                         ObjectProvider<StringRedisTemplate> redisTemplateProvider) {
+        if ("redis".equalsIgnoreCase(properties.getRingBuffer().getStorage())) {
+            StringRedisTemplate redisTemplate = redisTemplateProvider.getIfAvailable();
+            if (redisTemplate != null) {
+                return new RedisPerChannelSeqGenerator(
+                        redisTemplate,
+                        properties.getKafka().getSeqKeyPrefix(),
+                        properties.getRingBuffer().getKeyTtlMinutes());
+            }
+        }
         return new PerChannelSeqGenerator();
     }
 
@@ -95,6 +119,14 @@ public class GatewayCoreConfig {
         return executor;
     }
 
+    @Bean(destroyMethod = "close")
+    public ChannelAffinityExecutor lifecycleAffinityExecutor(GatewayProperties properties) {
+        return new ChannelAffinityExecutor(
+                "rg-lifecycle",
+                properties.getExecutor().getDeliveryStripes(),
+                properties.getExecutor().getStripeQueueCapacity());
+    }
+
     @Bean
     public RingBufferService ringBufferService(GatewayProperties properties,
                                                ObjectProvider<StringRedisTemplate> redisTemplateProvider,
@@ -107,6 +139,34 @@ public class GatewayCoreConfig {
             return new RedisRingBufferService(redisTemplate, objectMapper, properties.getRingBuffer());
         }
         return new InMemoryRingBufferService(properties.getRingBuffer().getMaxRecordsPerChannel());
+    }
+
+    @Bean
+    public ChannelAccessAuthorizer channelAccessAuthorizer(GatewayProperties properties,
+                                                           ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+                                                           ObjectMapper objectMapper) {
+        if (!properties.getControl().isAclEnforced()) {
+            return ChannelAccessAuthorizer.allowAll();
+        }
+        return new RedisBackedChannelAccessAuthorizer(
+                redisTemplateProvider.getIfAvailable(), properties.getControl(), objectMapper);
+    }
+
+    @Bean
+    @ConditionalOnExpression("!'${relaygate.bus-mode:local}'.equalsIgnoreCase('kafka')")
+    public ChannelRouteRegistry noOpChannelRouteRegistry() {
+        return ChannelRouteRegistry.noOp();
+    }
+
+    @Bean
+    public SubscriptionSessionService subscriptionSessionService(ConnectionRegistry connectionRegistry,
+                                                                 SubscriptionRegistry subscriptionRegistry,
+                                                                 ChannelRouteRegistry routeRegistry,
+                                                                 RingBufferService ringBufferService,
+                                                                 AckTracker ackTracker,
+                                                                 ChannelAccessAuthorizer authorizer) {
+        return new SubscriptionSessionService(
+                connectionRegistry, subscriptionRegistry, routeRegistry, ringBufferService, ackTracker, authorizer);
     }
 
     @Bean
@@ -128,21 +188,25 @@ public class GatewayCoreConfig {
     }
 
     @Bean
-    public MessageBus messageBus(ChannelAffinityExecutor deliveryAffinityExecutor, MessageRouter messageRouter) {
+    @ConditionalOnProperty(prefix = "relaygate", name = "bus-mode", havingValue = "local", matchIfMissing = true)
+    public MessageBus localMessageBus(@Qualifier("deliveryAffinityExecutor") ChannelAffinityExecutor deliveryAffinityExecutor,
+                                      MessageRouter messageRouter) {
         return new LocalMessageBus(deliveryAffinityExecutor, messageRouter);
     }
 
     @Bean
-    public NettyWebSocketServer nettyWebSocketServer(GatewayProperties properties,
-                                                     ConnectionRegistry connectionRegistry,
-                                                     SubscriptionRegistry subscriptionRegistry,
-                                                     RingBufferService ringBufferService,
-                                                     AckTracker ackTracker,
-                                                     MessageBus messageBus,
-                                                     WSEnvelopeCodec codec,
-                                                     JwtTokenService jwtTokenService) {
-        return new NettyWebSocketServer(properties, connectionRegistry, subscriptionRegistry,
-                ringBufferService, ackTracker, messageBus, codec, jwtTokenService);
+    public NettyWebSocketServer nettyWebSocketServer(
+            GatewayProperties properties,
+            ConnectionRegistry connectionRegistry,
+            SubscriptionSessionService sessionService,
+            RingBufferService ringBufferService,
+            AckTracker ackTracker,
+            MessageBus messageBus,
+            @Qualifier("lifecycleAffinityExecutor") ChannelAffinityExecutor lifecycleAffinityExecutor,
+            WSEnvelopeCodec codec,
+            JwtTokenService jwtTokenService) {
+        return new NettyWebSocketServer(properties, connectionRegistry, sessionService,
+                ringBufferService, ackTracker, messageBus, lifecycleAffinityExecutor, codec, jwtTokenService);
     }
 
     @Bean

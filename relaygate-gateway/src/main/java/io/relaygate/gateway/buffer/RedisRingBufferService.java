@@ -2,7 +2,7 @@ package io.relaygate.gateway.buffer;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.relaygate.gateway.config.GatewayProperties;
+import io.relaygate.gateway.config.RingBufferProperties;
 import io.relaygate.protocol.ChannelName;
 import io.relaygate.protocol.GatewayTransportException;
 import org.slf4j.Logger;
@@ -78,13 +78,13 @@ public class RedisRingBufferService implements RingBufferService, AutoCloseable 
 
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
-    private final GatewayProperties.RingBuffer config;
+    private final RingBufferProperties config;
     private final ExecutorService trimExecutor;
     private final Set<String> trimInFlight = ConcurrentHashMap.newKeySet();
 
     public RedisRingBufferService(StringRedisTemplate redisTemplate,
                                   ObjectMapper objectMapper,
-                                  GatewayProperties.RingBuffer config) {
+                                  RingBufferProperties config) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
         this.config = config;

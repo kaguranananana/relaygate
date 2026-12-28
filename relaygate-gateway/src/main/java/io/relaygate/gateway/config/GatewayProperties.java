@@ -2,22 +2,53 @@ package io.relaygate.gateway.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.util.UUID;
+
 @ConfigurationProperties(prefix = "relaygate")
 public class GatewayProperties {
 
-    private final Ws ws = new Ws();
-    private final RingBuffer ringBuffer = new RingBuffer();
+    private String instanceId = "gw-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+    private String busMode = "local";
+    private final WsProperties ws = new WsProperties();
+    private final RingBufferProperties ringBuffer = new RingBufferProperties();
+    private final KafkaRoutingProperties kafka = new KafkaRoutingProperties();
+    private final ControlPlaneProperties control = new ControlPlaneProperties();
     private final Ack ack = new Ack();
     private final Auth auth = new Auth();
     private final Executor executor = new Executor();
-    private String busMode = "local";
 
-    public Ws getWs() {
+    public String getInstanceId() {
+        return instanceId;
+    }
+
+    public void setInstanceId(String instanceId) {
+        if (instanceId != null && !instanceId.isBlank()) {
+            this.instanceId = instanceId.trim();
+        }
+    }
+
+    public String getBusMode() {
+        return busMode;
+    }
+
+    public void setBusMode(String busMode) {
+        this.busMode = busMode;
+    }
+
+    public WsProperties getWs() {
         return ws;
     }
 
-    public RingBuffer getRingBuffer() {
+    public RingBufferProperties getRingBuffer() {
         return ringBuffer;
+    }
+
+    public KafkaRoutingProperties getKafka() {
+        return kafka;
+    }
+
+    public ControlPlaneProperties getControl() {
+        return control;
     }
 
     public Ack getAck() {
@@ -30,209 +61,6 @@ public class GatewayProperties {
 
     public Executor getExecutor() {
         return executor;
-    }
-
-    public String getBusMode() {
-        return busMode;
-    }
-
-    public void setBusMode(String busMode) {
-        this.busMode = busMode;
-    }
-
-    public static class Ws {
-        private int port = 8090;
-        private String path = "/ws";
-        private boolean autoStart = true;
-        private int maxFrameBytes = 65_536;
-        private int maxMessageBytes = 1_048_576;
-        private int writeBufferLowWaterMark = 1_048_576;
-        private int writeBufferHighWaterMark = 4_194_304;
-        private int readerIdleSeconds = 35;
-        private int maxMissedHeartbeats = 2;
-        private int httpIdleTimeoutSeconds = 5;
-        private long shutdownDrainMillis = 3_000;
-        private long shutdownChannelCloseMillis = 5_000;
-        private long shutdownQuietPeriodMillis = 1_000;
-        private long shutdownTimeoutMillis = 10_000;
-
-        public int getPort() {
-            return port;
-        }
-
-        public void setPort(int port) {
-            this.port = port;
-        }
-
-        public String getPath() {
-            return path;
-        }
-
-        public void setPath(String path) {
-            this.path = path;
-        }
-
-        public boolean isAutoStart() {
-            return autoStart;
-        }
-
-        public void setAutoStart(boolean autoStart) {
-            this.autoStart = autoStart;
-        }
-
-        public int getMaxFrameBytes() {
-            return maxFrameBytes;
-        }
-
-        public void setMaxFrameBytes(int maxFrameBytes) {
-            this.maxFrameBytes = maxFrameBytes;
-        }
-
-        public int getMaxMessageBytes() {
-            return maxMessageBytes;
-        }
-
-        public void setMaxMessageBytes(int maxMessageBytes) {
-            this.maxMessageBytes = maxMessageBytes;
-        }
-
-        public int getWriteBufferLowWaterMark() {
-            return writeBufferLowWaterMark;
-        }
-
-        public void setWriteBufferLowWaterMark(int writeBufferLowWaterMark) {
-            this.writeBufferLowWaterMark = writeBufferLowWaterMark;
-        }
-
-        public int getWriteBufferHighWaterMark() {
-            return writeBufferHighWaterMark;
-        }
-
-        public void setWriteBufferHighWaterMark(int writeBufferHighWaterMark) {
-            this.writeBufferHighWaterMark = writeBufferHighWaterMark;
-        }
-
-        public int getReaderIdleSeconds() {
-            return readerIdleSeconds;
-        }
-
-        public void setReaderIdleSeconds(int readerIdleSeconds) {
-            this.readerIdleSeconds = readerIdleSeconds;
-        }
-
-        public int getMaxMissedHeartbeats() {
-            return maxMissedHeartbeats;
-        }
-
-        public void setMaxMissedHeartbeats(int maxMissedHeartbeats) {
-            this.maxMissedHeartbeats = maxMissedHeartbeats;
-        }
-
-        public int getHttpIdleTimeoutSeconds() {
-            return httpIdleTimeoutSeconds;
-        }
-
-        public void setHttpIdleTimeoutSeconds(int httpIdleTimeoutSeconds) {
-            this.httpIdleTimeoutSeconds = httpIdleTimeoutSeconds;
-        }
-
-        public long getShutdownDrainMillis() {
-            return shutdownDrainMillis;
-        }
-
-        public void setShutdownDrainMillis(long shutdownDrainMillis) {
-            this.shutdownDrainMillis = shutdownDrainMillis;
-        }
-
-        public long getShutdownChannelCloseMillis() {
-            return shutdownChannelCloseMillis;
-        }
-
-        public void setShutdownChannelCloseMillis(long shutdownChannelCloseMillis) {
-            this.shutdownChannelCloseMillis = shutdownChannelCloseMillis;
-        }
-
-        public long getShutdownQuietPeriodMillis() {
-            return shutdownQuietPeriodMillis;
-        }
-
-        public void setShutdownQuietPeriodMillis(long shutdownQuietPeriodMillis) {
-            this.shutdownQuietPeriodMillis = shutdownQuietPeriodMillis;
-        }
-
-        public long getShutdownTimeoutMillis() {
-            return shutdownTimeoutMillis;
-        }
-
-        public void setShutdownTimeoutMillis(long shutdownTimeoutMillis) {
-            this.shutdownTimeoutMillis = shutdownTimeoutMillis;
-        }
-    }
-
-    public static class RingBuffer {
-        private String storage = "memory";
-        private String keyPrefix = "rg:rb:";
-        private int maxRecordsPerChannel = 1_000;
-        private int trimTriggerThreshold = 200;
-        private int trimBatchSize = 200;
-        private long keyTtlMinutes = 60;
-        private long trimLockTtlMillis = 10_000;
-
-        public String getStorage() {
-            return storage;
-        }
-
-        public void setStorage(String storage) {
-            this.storage = storage;
-        }
-
-        public String getKeyPrefix() {
-            return keyPrefix;
-        }
-
-        public void setKeyPrefix(String keyPrefix) {
-            this.keyPrefix = keyPrefix;
-        }
-
-        public int getMaxRecordsPerChannel() {
-            return maxRecordsPerChannel;
-        }
-
-        public void setMaxRecordsPerChannel(int maxRecordsPerChannel) {
-            this.maxRecordsPerChannel = maxRecordsPerChannel;
-        }
-
-        public int getTrimTriggerThreshold() {
-            return trimTriggerThreshold;
-        }
-
-        public void setTrimTriggerThreshold(int trimTriggerThreshold) {
-            this.trimTriggerThreshold = trimTriggerThreshold;
-        }
-
-        public int getTrimBatchSize() {
-            return trimBatchSize;
-        }
-
-        public void setTrimBatchSize(int trimBatchSize) {
-            this.trimBatchSize = trimBatchSize;
-        }
-
-        public long getKeyTtlMinutes() {
-            return keyTtlMinutes;
-        }
-
-        public void setKeyTtlMinutes(long keyTtlMinutes) {
-            this.keyTtlMinutes = keyTtlMinutes;
-        }
-
-        public long getTrimLockTtlMillis() {
-            return trimLockTtlMillis;
-        }
-
-        public void setTrimLockTtlMillis(long trimLockTtlMillis) {
-            this.trimLockTtlMillis = trimLockTtlMillis;
-        }
     }
 
     public static class Ack {
@@ -296,8 +124,17 @@ public class GatewayProperties {
     }
 
     public static class Executor {
+        private int routeStripes = 16;
         private int deliveryStripes = 16;
         private int stripeQueueCapacity = 4_096;
+
+        public int getRouteStripes() {
+            return routeStripes;
+        }
+
+        public void setRouteStripes(int routeStripes) {
+            this.routeStripes = routeStripes;
+        }
 
         public int getDeliveryStripes() {
             return deliveryStripes;

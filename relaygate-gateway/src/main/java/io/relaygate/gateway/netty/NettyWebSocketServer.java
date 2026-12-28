@@ -9,9 +9,11 @@ import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.relaygate.gateway.auth.JwtTokenService;
 import io.relaygate.gateway.buffer.RingBufferService;
 import io.relaygate.gateway.config.GatewayProperties;
+import io.relaygate.gateway.config.WsProperties;
 import io.relaygate.gateway.core.AckTracker;
+import io.relaygate.gateway.core.ChannelAffinityExecutor;
 import io.relaygate.gateway.core.MessageBus;
-import io.relaygate.gateway.core.SubscriptionRegistry;
+import io.relaygate.gateway.core.SubscriptionSessionService;
 import io.relaygate.protocol.WSEnvelopeCodec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,10 +34,11 @@ public class NettyWebSocketServer implements SmartLifecycle {
 
     private final GatewayProperties properties;
     private final ConnectionRegistry connectionRegistry;
-    private final SubscriptionRegistry subscriptionRegistry;
+    private final SubscriptionSessionService sessionService;
     private final RingBufferService ringBufferService;
     private final AckTracker ackTracker;
     private final MessageBus messageBus;
+    private final ChannelAffinityExecutor lifecycleExecutor;
     private final WSEnvelopeCodec codec;
     private final JwtTokenService jwtTokenService;
 
@@ -47,18 +50,20 @@ public class NettyWebSocketServer implements SmartLifecycle {
 
     public NettyWebSocketServer(GatewayProperties properties,
                                 ConnectionRegistry connectionRegistry,
-                                SubscriptionRegistry subscriptionRegistry,
+                                SubscriptionSessionService sessionService,
                                 RingBufferService ringBufferService,
                                 AckTracker ackTracker,
                                 MessageBus messageBus,
+                                ChannelAffinityExecutor lifecycleExecutor,
                                 WSEnvelopeCodec codec,
                                 JwtTokenService jwtTokenService) {
         this.properties = properties;
         this.connectionRegistry = connectionRegistry;
-        this.subscriptionRegistry = subscriptionRegistry;
+        this.sessionService = sessionService;
         this.ringBufferService = ringBufferService;
         this.ackTracker = ackTracker;
         this.messageBus = messageBus;
+        this.lifecycleExecutor = lifecycleExecutor;
         this.codec = codec;
         this.jwtTokenService = jwtTokenService;
     }
@@ -73,7 +78,7 @@ public class NettyWebSocketServer implements SmartLifecycle {
         if (running) {
             return;
         }
-        GatewayProperties.Ws ws = properties.getWs();
+        WsProperties ws = properties.getWs();
         bossGroup = new NioEventLoopGroup(1);
         workerGroup = new NioEventLoopGroup();
         try {
@@ -85,10 +90,10 @@ public class NettyWebSocketServer implements SmartLifecycle {
                     .childHandler(new GatewayWebSocketChannelInitializer(
                             ws,
                             connectionRegistry,
-                            subscriptionRegistry,
-                            ringBufferService,
+                            sessionService,
                             ackTracker,
                             messageBus,
+                            lifecycleExecutor,
                             codec,
                             jwtTokenService,
                             properties.getAuth().isRequired()
@@ -96,8 +101,8 @@ public class NettyWebSocketServer implements SmartLifecycle {
             serverChannel = bootstrap.bind(ws.getPort()).sync().channel();
             boundPort = ((InetSocketAddress) serverChannel.localAddress()).getPort();
             running = true;
-            log.info("RelayGate Netty WebSocket server started on port={} path={} ringBuffer={}",
-                    boundPort, ws.getPath(), ringBufferService.storageType());
+            log.info("RelayGate Netty WebSocket server started on port={} path={} busMode={} ringBuffer={}",
+                    boundPort, ws.getPath(), properties.getBusMode(), ringBufferService.storageType());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             shutdownGroups();
@@ -114,7 +119,7 @@ public class NettyWebSocketServer implements SmartLifecycle {
             return;
         }
         running = false;
-        GatewayProperties.Ws ws = properties.getWs();
+        WsProperties ws = properties.getWs();
 
         if (serverChannel != null) {
             try {
@@ -146,7 +151,7 @@ public class NettyWebSocketServer implements SmartLifecycle {
     }
 
     private void shutdownGroups() {
-        GatewayProperties.Ws ws = properties.getWs();
+        WsProperties ws = properties.getWs();
         if (bossGroup != null) {
             bossGroup.shutdownGracefully(ws.getShutdownQuietPeriodMillis(), ws.getShutdownTimeoutMillis(), TimeUnit.MILLISECONDS)
                     .syncUninterruptibly();

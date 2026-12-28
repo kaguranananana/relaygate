@@ -1,0 +1,176 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: rg_control
+      MYSQL_USER: relaygate
+      MYSQL_PASSWORD: relaygate_dev_password
+      MYSQL_ROOT_PASSWORD: root_dev_password
+    ports:
+      - "3306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-P", "3306", "--protocol=TCP", "-u", "relaygate", "-prelaygate_dev_password"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:3.8.1
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  kafka-init:
+    image: apache/kafka:3.8.1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command: >
+      "for t in rg.bus rg.inst.0 rg.inst.1 rg.inst.2; do
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $$t --partitions 6 --replication-factor 1;
+      done"
+
+  control:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.control
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/rg_control?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      SPRING_DATASOURCE_USERNAME: relaygate
+      SPRING_DATASOURCE_PASSWORD: relaygate_dev_password
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+    ports:
+      - "8081:8081"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/actuator/health | grep -q UP"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  gateway-1:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gateway
+    depends_on:
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      control:
+        condition: service_healthy
+    environment:
+      RELAYGATE_INSTANCE_ID: gw-1
+      RELAYGATE_BUS_MODE: ${RELAYGATE_BUS_MODE:-kafka}
+      RELAYGATE_RING_BUFFER_STORAGE: redis
+      RELAYGATE_RING_BUFFER_MAX_RECORDS_PER_CHANNEL: ${RELAYGATE_RB_MAX_RECORDS:-1000}
+      RELAYGATE_RING_BUFFER_TRIM_TRIGGER_THRESHOLD: ${RELAYGATE_RB_TRIM_TRIGGER:-200}
+      RELAYGATE_RING_BUFFER_TRIM_BATCH_SIZE: ${RELAYGATE_RB_TRIM_BATCH:-200}
+      RELAYGATE_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      RELAYGATE_AUTH_REQUIRED: "true"
+      RELAYGATE_CONTROL_BASE_URL: http://control:8081
+      RELAYGATE_CONTROL_ACL_ENFORCED: "true"
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+    ports:
+      - "8080:8080"
+      - "8090:8090"
+
+  gateway-2:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gateway
+    depends_on:
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      control:
+        condition: service_healthy
+    environment:
+      RELAYGATE_INSTANCE_ID: gw-2
+      RELAYGATE_BUS_MODE: ${RELAYGATE_BUS_MODE:-kafka}
+      RELAYGATE_RING_BUFFER_STORAGE: redis
+      RELAYGATE_RING_BUFFER_MAX_RECORDS_PER_CHANNEL: ${RELAYGATE_RB_MAX_RECORDS:-1000}
+      RELAYGATE_RING_BUFFER_TRIM_TRIGGER_THRESHOLD: ${RELAYGATE_RB_TRIM_TRIGGER:-200}
+      RELAYGATE_RING_BUFFER_TRIM_BATCH_SIZE: ${RELAYGATE_RB_TRIM_BATCH:-200}
+      RELAYGATE_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      RELAYGATE_AUTH_REQUIRED: "true"
+      RELAYGATE_CONTROL_BASE_URL: http://control:8081
+      RELAYGATE_CONTROL_ACL_ENFORCED: "true"
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+    ports:
+      - "8082:8080"
+      - "8092:8090"
+
+  gateway-3:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gateway
+    depends_on:
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      control:
+        condition: service_healthy
+    environment:
+      RELAYGATE_INSTANCE_ID: gw-3
+      RELAYGATE_BUS_MODE: ${RELAYGATE_BUS_MODE:-kafka}
+      RELAYGATE_RING_BUFFER_STORAGE: redis
+      RELAYGATE_RING_BUFFER_MAX_RECORDS_PER_CHANNEL: ${RELAYGATE_RB_MAX_RECORDS:-1000}
+      RELAYGATE_RING_BUFFER_TRIM_TRIGGER_THRESHOLD: ${RELAYGATE_RB_TRIM_TRIGGER:-200}
+      RELAYGATE_RING_BUFFER_TRIM_BATCH_SIZE: ${RELAYGATE_RB_TRIM_BATCH:-200}
+      RELAYGATE_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      RELAYGATE_AUTH_REQUIRED: "true"
+      RELAYGATE_CONTROL_BASE_URL: http://control:8081
+      RELAYGATE_CONTROL_ACL_ENFORCED: "true"
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+    ports:
+      - "8083:8080"
+      - "8093:8090"
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - gateway-1
+      - gateway-2
+      - gateway-3

@@ -1,0 +1,26 @@
+server:
+  port: 8081
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+spring:
+  sql:
+    init:
+      mode: always
+  datasource:
+    url: jdbc:mysql://localhost:3306/rg_control?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+    username: relaygate
+    password: relaygate_dev_password
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+relaygate:
+  control:
+    jwt-secret: "relaygate-dev-secret-key-change-me-in-production-32bytes"
+    token-ttl-seconds: 86400
+    acl-cache-prefix: "rg:acl:"
+    acl-cache-ttl-seconds: 60
+    max-replay-limit: 200

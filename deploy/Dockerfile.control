@@ -1,0 +1,5 @@
+FROM amazoncorretto:17-alpine
+WORKDIR /app
+COPY relaygate-control/target/relaygate-control-*.jar app.jar
+EXPOSE 8081
+ENTRYPOINT ["java", "-Xms128m", "-Xmx256m", "-jar", "/app/app.jar"]

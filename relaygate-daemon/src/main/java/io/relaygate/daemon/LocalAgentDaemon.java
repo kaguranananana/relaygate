@@ -15,29 +15,45 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Lightweight local Agent Daemon bridging local shell / CLI agents (e.g. Claude Code / Codex / zsh)
- * to RelayGate over an outbound WebSocket connection (no public IP or NAT traversal required).
+ * Lightweight local Agent Daemon bridging local shell / CLI agents (Claude Code / Codex / zsh)
+ * to RelayGate over an outbound WebSocket connection, with optional cold EventBatch archiving.
  *
  * <p>Usage:
- * {@code java -cp ... io.relaygate.daemon.LocalAgentDaemon ws://localhost:8090/ws mac-01}</p>
+ * {@code java -cp ... io.relaygate.daemon.LocalAgentDaemon ws://localhost:8090/ws mac-01 [http://localhost:8081]}</p>
  */
 public class LocalAgentDaemon {
 
     private final URI serverUri;
+    private final String nodeId;
     private final ChannelName daemonChannel;
     private final WSEnvelopeCodec codec = new WSEnvelopeCodec();
     private final ExecutorService runner = Executors.newSingleThreadExecutor();
     private final AtomicReference<Process> activeProcess = new AtomicReference<>();
+    private final ConcurrentHashMap<String, AtomicLong> sessionSeqs = new ConcurrentHashMap<>();
+    private final EventBatchArchiver archiver;
 
     public LocalAgentDaemon(URI serverUri, String nodeId) {
+        this(serverUri, nodeId, null);
+    }
+
+    public LocalAgentDaemon(URI serverUri, String nodeId, String controlBaseUrl) {
+        this(serverUri, nodeId, controlBaseUrl, null);
+    }
+
+    public LocalAgentDaemon(URI serverUri, String nodeId, String controlBaseUrl, String bearerToken) {
         this.serverUri = serverUri;
+        this.nodeId = nodeId;
         this.daemonChannel = ChannelName.of(ChannelNamespace.DAEMON, nodeId);
+        this.archiver = (controlBaseUrl == null || controlBaseUrl.isBlank())
+                ? null : new EventBatchArchiver(controlBaseUrl, bearerToken);
     }
 
     public void start() throws InterruptedException {
@@ -75,11 +91,13 @@ public class LocalAgentDaemon {
                 .join();
 
         closed.await();
+        if (archiver != null) {
+            archiver.close();
+        }
         runner.shutdownNow();
         ws.abort();
     }
 
-    @SuppressWarnings("unchecked")
     private void handleFrame(WebSocket ws, WSEnvelope envelope) {
         if (envelope.getFrameType() != WSFrameType.DATA) {
             return;
@@ -116,27 +134,35 @@ public class LocalAgentDaemon {
                     new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    send(ws, WSEnvelope.builder(WSFrameType.DATA)
-                            .id("chunk-" + UUID.randomUUID())
-                            .channel(sessionChannel)
-                            .payload(Map.of("type", "chunk", "delta", line))
-                            .build());
+                    emitSessionEvent(ws, sessionChannel, "chunk-" + UUID.randomUUID(),
+                            Map.of("type", "chunk", "delta", line));
                 }
             }
             int exitCode = proc.waitFor();
-            send(ws, WSEnvelope.builder(WSFrameType.DATA)
-                    .id("done-" + UUID.randomUUID())
-                    .channel(sessionChannel)
-                    .payload(Map.of("type", "exit", "exitCode", exitCode))
-                    .build());
+            emitSessionEvent(ws, sessionChannel, "done-" + UUID.randomUUID(),
+                    Map.of("type", "exit", "exitCode", exitCode));
         } catch (Exception e) {
-            send(ws, WSEnvelope.builder(WSFrameType.DATA)
-                    .id("err-" + UUID.randomUUID())
-                    .channel(sessionChannel)
-                    .payload(Map.of("type", "error", "message", e.getMessage()))
-                    .build());
+            emitSessionEvent(ws, sessionChannel, "err-" + UUID.randomUUID(),
+                    Map.of("type", "error", "message", String.valueOf(e.getMessage())));
         } finally {
             activeProcess.set(null);
+        }
+    }
+
+    private void emitSessionEvent(WebSocket ws, ChannelName sessionChannel, String id, Map<String, Object> payload) {
+        // Align with gateway PerChannelSeqGenerator epoch-based monotonic sequence space
+        long ts = System.currentTimeMillis();
+        long seq = sessionSeqs.computeIfAbsent(sessionChannel.value(), k -> new AtomicLong(0L))
+                .updateAndGet(prev -> Math.max(prev + 1L, ts * 1_000L));
+        send(ws, WSEnvelope.builder(WSFrameType.DATA)
+                .id(id)
+                .channel(sessionChannel)
+                .seq(seq)
+                .serverTimestamp(ts)
+                .payload(payload)
+                .build());
+        if (archiver != null) {
+            archiver.enqueue(sessionChannel.value(), seq, id, "daemon:" + nodeId, payload, ts);
         }
     }
 
@@ -147,6 +173,8 @@ public class LocalAgentDaemon {
     public static void main(String[] args) throws Exception {
         String url = args.length > 0 ? args[0] : "ws://localhost:8090/ws";
         String nodeId = args.length > 1 ? args[1] : "mac-01";
-        new LocalAgentDaemon(URI.create(url), nodeId).start();
+        String controlUrl = args.length > 2 ? args[2] : System.getenv("RELAYGATE_CONTROL_URL");
+        String token = args.length > 3 ? args[3] : System.getenv("RELAYGATE_AUTH_TOKEN");
+        new LocalAgentDaemon(URI.create(url), nodeId, controlUrl, token).start();
     }
 }

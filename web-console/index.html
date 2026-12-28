@@ -27,8 +27,9 @@
   <header>
     <span class="dot" id="dot"></span>
     <input id="wsUrl" value="ws://localhost:8090/ws" style="flex:1; min-width:170px" />
-    <input id="sessionCh" value="session:demo-1" style="width:140px" />
-    <input id="daemonCh" value="daemon:mac-01" style="width:130px" />
+    <input id="controlUrl" value="http://localhost:8081" style="width:165px" />
+    <input id="sessionCh" value="session:demo-1" style="width:135px" />
+    <input id="daemonCh" value="daemon:mac-01" style="width:125px" />
     <button onclick="connectWs()">连接</button>
     <button class="secondary" onclick="disconnectWs()">模拟断网</button>
     <button class="danger" onclick="sendControl('stop')">停止</button>
@@ -41,6 +42,7 @@
   <script>
     let ws = null;
     let lastSeq = 0;
+    const seenIds = new Set();
     const logEl = document.getElementById('log');
     const dotEl = document.getElementById('dot');
 
@@ -50,6 +52,45 @@
       div.textContent = text;
       logEl.appendChild(div);
       logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function renderEvent(id, seq, payload, tag = '') {
+      if (id && seenIds.has(id)) return;
+      if (id) seenIds.add(id);
+      if (seq && seq > lastSeq) lastSeq = seq;
+      const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+      append(`${tag}[seq=${seq}] ${text}`);
+    }
+
+    async function coldReplayFromControl(channel) {
+      const base = document.getElementById('controlUrl').value.trim().replace(/\/$/, '');
+      if (!base) {
+        append('[cursor_expired] controlUrl 未配置，无法冷回源', 'sys');
+        return;
+      }
+      append(`[cursor_expired] 降级调用 Control MySQL 回源 afterSeq=${lastSeq}`, 'sys');
+      let cursor = lastSeq;
+      let hasMore = true;
+      let total = 0;
+      const wsUrlStr = document.getElementById('wsUrl').value.trim();
+      const tokenMatch = wsUrlStr.match(/[?&]token=([^&]+)/);
+      const headers = tokenMatch ? { Authorization: 'Bearer ' + decodeURIComponent(tokenMatch[1]) } : {};
+      while (hasMore) {
+        const url = `${base}/api/v1/channels/${encodeURIComponent(channel)}/events?afterSeq=${cursor}&limit=100`;
+        const resp = await fetch(url, { headers });
+        if (!resp.ok) {
+          append(`[cold_replay_failed] status=${resp.status}`, 'sys');
+          return;
+        }
+        const page = await resp.json();
+        for (const item of (page.items || [])) {
+          renderEvent(item.id, item.seq, item.payload, '[cold] ');
+          total++;
+        }
+        cursor = page.nextSeq ?? cursor;
+        hasMore = Boolean(page.hasMore);
+      }
+      append(`[cold_replay_done] backfilled=${total} nextSeq=${lastSeq}`, 'sys');
     }
 
     function connectWs() {
@@ -65,9 +106,7 @@
       ws.onmessage = (ev) => {
         const frame = JSON.parse(ev.data);
         if (frame.frameType === 'data') {
-          if (frame.seq && frame.seq > lastSeq) lastSeq = frame.seq;
-          const text = typeof frame.payload === 'string' ? frame.payload : JSON.stringify(frame.payload);
-          append(`[seq=${frame.seq}] ${text}`);
+          renderEvent(frame.id, frame.seq, frame.payload);
           if (frame.ackRequired && frame.id) {
             ws.send(JSON.stringify({ frameType: 'ack', ackId: frame.id }));
           }
@@ -77,6 +116,9 @@
           append(`[server reconnect] ${JSON.stringify(frame.payload)}`, 'sys');
         } else if (frame.frameType === 'error') {
           append(`[error] ${JSON.stringify(frame.payload)}`, 'sys');
+          if (frame.payload && frame.payload.code === 'cursor_expired') {
+            coldReplayFromControl(frame.channel || sessionCh);
+          }
         }
       };
       ws.onclose = () => {

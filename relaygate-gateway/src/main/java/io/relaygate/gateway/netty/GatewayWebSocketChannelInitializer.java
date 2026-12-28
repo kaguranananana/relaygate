@@ -15,11 +15,11 @@ import io.netty.handler.timeout.IdleState;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.handler.timeout.IdleStateHandler;
 import io.relaygate.gateway.auth.JwtTokenService;
-import io.relaygate.gateway.buffer.RingBufferService;
-import io.relaygate.gateway.config.GatewayProperties;
+import io.relaygate.gateway.config.WsProperties;
 import io.relaygate.gateway.core.AckTracker;
+import io.relaygate.gateway.core.ChannelAffinityExecutor;
 import io.relaygate.gateway.core.MessageBus;
-import io.relaygate.gateway.core.SubscriptionRegistry;
+import io.relaygate.gateway.core.SubscriptionSessionService;
 import io.relaygate.protocol.WSEnvelopeCodec;
 
 import java.util.concurrent.TimeUnit;
@@ -33,31 +33,31 @@ public class GatewayWebSocketChannelInitializer extends ChannelInitializer<Socke
 
     static final String HTTP_IDLE_HANDLER = "httpIdleGuard";
 
-    private final GatewayProperties.Ws wsConfig;
+    private final WsProperties wsConfig;
     private final ConnectionRegistry connectionRegistry;
-    private final SubscriptionRegistry subscriptionRegistry;
-    private final RingBufferService ringBufferService;
+    private final SubscriptionSessionService sessionService;
     private final AckTracker ackTracker;
     private final MessageBus messageBus;
+    private final ChannelAffinityExecutor lifecycleExecutor;
     private final WSEnvelopeCodec codec;
     private final JwtTokenService jwtTokenService;
     private final boolean authRequired;
 
-    public GatewayWebSocketChannelInitializer(GatewayProperties.Ws wsConfig,
+    public GatewayWebSocketChannelInitializer(WsProperties wsConfig,
                                               ConnectionRegistry connectionRegistry,
-                                              SubscriptionRegistry subscriptionRegistry,
-                                              RingBufferService ringBufferService,
+                                              SubscriptionSessionService sessionService,
                                               AckTracker ackTracker,
                                               MessageBus messageBus,
+                                              ChannelAffinityExecutor lifecycleExecutor,
                                               WSEnvelopeCodec codec,
                                               JwtTokenService jwtTokenService,
                                               boolean authRequired) {
         this.wsConfig = wsConfig;
         this.connectionRegistry = connectionRegistry;
-        this.subscriptionRegistry = subscriptionRegistry;
-        this.ringBufferService = ringBufferService;
+        this.sessionService = sessionService;
         this.ackTracker = ackTracker;
         this.messageBus = messageBus;
+        this.lifecycleExecutor = lifecycleExecutor;
         this.codec = codec;
         this.jwtTokenService = jwtTokenService;
         this.authRequired = authRequired;
@@ -96,10 +96,10 @@ public class GatewayWebSocketChannelInitializer extends ChannelInitializer<Socke
         p.addLast("wsReaderIdle", new IdleStateHandler(wsConfig.getReaderIdleSeconds(), 0, 0, TimeUnit.SECONDS));
         p.addLast("frameHandler", new GatewayWebSocketFrameHandler(
                 connectionRegistry,
-                subscriptionRegistry,
-                ringBufferService,
+                sessionService,
                 ackTracker,
                 messageBus,
+                lifecycleExecutor,
                 codec,
                 jwtTokenService,
                 authRequired,

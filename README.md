@@ -24,13 +24,19 @@ RelayGate 是一个**纯管道（Pure Pipe）式实时消息传输基础设施**
 ## 快速开始
 
 ```bash
+# 运行全部 5 模块单元测试与并发/控制面回归测试
 mvn clean test
+
+# 一键启动 3 节点 Gateway + Kafka KRaft + Redis 7 + MySQL 8 + Control + Prometheus 集群
+mvn -DskipTests package
+docker compose -f deploy/docker-compose.yml up -d --build
+node scripts/verify-cluster-m2.mjs
 ```
 
 ## 里程碑进度
 
 - [x] **M0**：初始化仓库与 `relaygate-protocol` 强类型契约层
 - [x] **M1**：Netty 网关核心 + Redis Lua RingBuffer + 极简 Daemon & H5 端到端闭环
-- [ ] **M2**：Kafka 两跳精准路由 + TTL 槽位续租 + 双 Key Lua 竞态根治 + MySQL 控制面回源
+- [x] **M2**：Kafka 三模式两跳精准路由 + TTL 槽位续租与栅栏 + 双 Key Lua 竞态根治 + MySQL 控制面与 3 节点集群
 - [ ] **M3**：Prometheus 可观测性 + 4 组自动化压测与故障/竞态对照演练
 - [ ] **M4**：云主机部署自用 + 完整实测文档与演示
