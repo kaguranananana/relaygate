@@ -1,5 +1,6 @@
 package io.relaygate.control.repo;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -93,6 +94,7 @@ public class ControlRepository {
      * @return {@code false} if the session already exists under a different owner.
      */
     public boolean upsertSessionForOwner(SessionRecord session) {
+        String safeTitle = truncate(session.title(), 255);
         Optional<String> existingOwner = findSessionOwner(session.sessionId());
         if (existingOwner.isPresent()) {
             if (!existingOwner.get().equals(session.ownerUserId())) {
@@ -101,16 +103,36 @@ public class ControlRepository {
             jdbc.update(
                     "UPDATE rg_session SET device_id = ?, title = ?, source = COALESCE(?, source), native_id = COALESCE(?, native_id) "
                             + "WHERE session_id = ? AND owner_user_id = ?",
-                    session.deviceId(), session.title(), session.source(), session.nativeId(),
+                    session.deviceId(), safeTitle, session.source(), session.nativeId(),
                     session.sessionId(), session.ownerUserId());
             return true;
         }
-        jdbc.update(
-                "INSERT INTO rg_session (session_id, device_id, owner_user_id, title, source, native_id, created_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                session.sessionId(), session.deviceId(), session.ownerUserId(), session.title(),
-                session.source(), session.nativeId(), session.createdAt());
-        return true;
+        try {
+            jdbc.update(
+                    "INSERT INTO rg_session (session_id, device_id, owner_user_id, title, source, native_id, created_at) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    session.sessionId(), session.deviceId(), session.ownerUserId(), safeTitle,
+                    session.source(), session.nativeId(), session.createdAt());
+            return true;
+        } catch (DataIntegrityViolationException race) {
+            Optional<String> racedOwner = findSessionOwner(session.sessionId());
+            if (racedOwner.isEmpty() || !racedOwner.get().equals(session.ownerUserId())) {
+                return false;
+            }
+            jdbc.update(
+                    "UPDATE rg_session SET device_id = ?, title = ?, source = COALESCE(?, source), native_id = COALESCE(?, native_id) "
+                            + "WHERE session_id = ? AND owner_user_id = ?",
+                    session.deviceId(), safeTitle, session.source(), session.nativeId(),
+                    session.sessionId(), session.ownerUserId());
+            return true;
+        }
+    }
+
+    private static String truncate(String s, int maxLen) {
+        if (s == null || s.length() <= maxLen) {
+            return s;
+        }
+        return s.substring(0, maxLen);
     }
 
     public Optional<String> findSessionOwner(String sessionId) {

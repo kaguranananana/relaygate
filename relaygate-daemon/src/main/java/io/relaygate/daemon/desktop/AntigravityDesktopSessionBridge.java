@@ -50,6 +50,7 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
     private final long pollIntervalMs;
     private final long settleGraceMs;
     private final long maxPollDurationMs;
+    private final boolean fullTransparency;
 
     private record ParsedTurn(
             DesktopContentSanitizer.SanitizedTurn sanitized,
@@ -90,6 +91,17 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
                                            long pollIntervalMs,
                                            long settleGraceMs,
                                            long maxPollDurationMs) {
+        this(brainDir, sidecarUrl, sidecarToken, mapper, pollIntervalMs, settleGraceMs, maxPollDurationMs, false);
+    }
+
+    public AntigravityDesktopSessionBridge(Path brainDir,
+                                           String sidecarUrl,
+                                           String sidecarToken,
+                                           ObjectMapper mapper,
+                                           long pollIntervalMs,
+                                           long settleGraceMs,
+                                           long maxPollDurationMs,
+                                           boolean fullTransparency) {
         this.brainDir = brainDir;
         this.sidecarUrl = normalizeAndValidateLoopback(sidecarUrl);
         this.sidecarToken = (sidecarToken == null || sidecarToken.isBlank()) ? null : sidecarToken.trim();
@@ -98,6 +110,49 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
         this.pollIntervalMs = Math.max(20L, pollIntervalMs);
         this.settleGraceMs = Math.max(0L, settleGraceMs);
         this.maxPollDurationMs = Math.max(500L, maxPollDurationMs);
+        this.fullTransparency = fullTransparency;
+    }
+
+    public boolean isSidecarConfigured() {
+        return sidecarUrl != null;
+    }
+
+    public record CreatedConversation(String conversationId, String title) {}
+
+    public Optional<CreatedConversation> createNativeConversation(String prompt, String model, String title) {
+        if (sidecarUrl == null || prompt == null || prompt.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("prompt", prompt);
+            if (model != null && !model.isBlank()) {
+                body.put("model", model.trim());
+            }
+            if (title != null && !title.isBlank()) {
+                body.put("title", title.trim());
+            }
+            HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(URI.create(sidecarUrl + "/new-conversation"))
+                    .timeout(Duration.ofSeconds(20))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
+            if (sidecarToken != null) {
+                reqBuilder.header("Authorization", "Bearer " + sidecarToken);
+            }
+            HttpResponse<String> resp = httpClient.send(reqBuilder.build(), HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 300) {
+                return Optional.empty();
+            }
+            JsonNode parsed = mapper.readTree(resp.body());
+            String convId = parsed.path("conversationId").asText("");
+            if (convId.isBlank()) {
+                return Optional.empty();
+            }
+            String resolvedTitle = parsed.path("title").asText(title != null && !title.isBlank() ? title : prompt);
+            return Optional.of(new CreatedConversation(convId, DesktopContentSanitizer.truncateRaw(resolvedTitle, 120)));
+        } catch (Exception e) {
+            return Optional.empty();
+        }
     }
 
     @Override
@@ -114,7 +169,7 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
         List<Candidate> candidates = new ArrayList<>();
         try (Stream<Path> dirs = Files.list(brainDir)) {
             for (Path dir : dirs.filter(Files::isDirectory).toList()) {
-                Optional<Path> transcriptOpt = locateTranscript(dir);
+                Optional<Path> transcriptOpt = locateTranscriptForDiscovery(dir);
                 if (transcriptOpt.isPresent()) {
                     candidates.add(new Candidate(dir, transcriptOpt.get(), safeLastModified(transcriptOpt.get())));
                 }
@@ -438,7 +493,10 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
         List<JsonNode> current = null;
         for (JsonNode ev : events) {
             String type = ev.path("type").asText("").toUpperCase(Locale.ROOT);
-            boolean startsNewTurn = "USER_INPUT".equals(type) || "SYSTEM_MESSAGE".equals(type)
+            boolean isInternalSys = "SYSTEM_MESSAGE".equals(type)
+                    && isInternalSystemNotification(DesktopContentSanitizer.extractVisibleText(ev));
+            boolean startsNewTurn = "USER_INPUT".equals(type)
+                    || ("SYSTEM_MESSAGE".equals(type) && !isInternalSys)
                     || "USER".equals(type) || "USER_MESSAGE".equals(type);
             if (startsNewTurn || current == null) {
                 current = new ArrayList<>();
@@ -467,6 +525,7 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
         String clientReqId = null;
         long ts = 0L;
         List<DesktopContentSanitizer.SanitizedMessage> messages = new ArrayList<>();
+        List<DesktopContentSanitizer.SanitizedStep> steps = new ArrayList<>();
         Set<String> tools = new LinkedHashSet<>();
 
         boolean explicitCompleted = false;
@@ -492,6 +551,14 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
             }
 
             if (DesktopContentSanitizer.isReasoningType(type.toLowerCase(Locale.ROOT))) {
+                if (fullTransparency) {
+                    String thought = DesktopContentSanitizer.extractVisibleText(ev);
+                    if (!thought.isBlank()) {
+                        steps.add(new DesktopContentSanitizer.SanitizedStep(
+                                "thinking", "思考过程", DesktopContentSanitizer.truncateRaw(thought, 4_000),
+                                status.isBlank() ? "done" : status.toLowerCase(Locale.ROOT), null));
+                    }
+                }
                 continue;
             }
 
@@ -513,7 +580,9 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
                 }
                 String txt = stripAntigravityPromptEnvelope(rawTxt);
                 if (!txt.isEmpty()) {
-                    messages.add(new DesktopContentSanitizer.SanitizedMessage("user", DesktopContentSanitizer.sanitizeText(txt)));
+                    messages.add(new DesktopContentSanitizer.SanitizedMessage("user",
+                            fullTransparency ? DesktopContentSanitizer.truncateRaw(txt, DesktopContentSanitizer.FULL_TRANSPARENCY_MAX_TEXT_LENGTH)
+                                    : DesktopContentSanitizer.sanitizeText(txt)));
                 }
             } else if ("SYSTEM_MESSAGE".equals(type)) {
                 String rawTxt = DesktopContentSanitizer.extractVisibleText(ev);
@@ -522,28 +591,91 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
                 }
                 String relayText = extractRelayGateFollowupText(rawTxt);
                 if (relayText != null && !relayText.isEmpty()) {
-                    messages.add(new DesktopContentSanitizer.SanitizedMessage("user", DesktopContentSanitizer.sanitizeText(relayText)));
+                    messages.add(new DesktopContentSanitizer.SanitizedMessage("user",
+                            fullTransparency ? DesktopContentSanitizer.truncateRaw(relayText, DesktopContentSanitizer.FULL_TRANSPARENCY_MAX_TEXT_LENGTH)
+                                    : DesktopContentSanitizer.sanitizeText(relayText)));
                 } else {
                     String txt = stripAntigravityPromptEnvelope(rawTxt);
                     if (!txt.isEmpty()) {
-                        messages.add(new DesktopContentSanitizer.SanitizedMessage("system", DesktopContentSanitizer.sanitizeText(txt)));
+                        messages.add(new DesktopContentSanitizer.SanitizedMessage("system",
+                                fullTransparency ? DesktopContentSanitizer.truncateRaw(txt, DesktopContentSanitizer.FULL_TRANSPARENCY_MAX_TEXT_LENGTH)
+                                        : DesktopContentSanitizer.sanitizeText(txt)));
                     }
                 }
             } else if ("PLANNER_RESPONSE".equals(type) || "ASSISTANT".equals(type) || "MODEL_RESPONSE".equals(type)
                     || "FINAL_RESPONSE".equals(type)) {
+                if (fullTransparency) {
+                    String thinking = ev.path("thinking").asText("");
+                    if (!thinking.isBlank()) {
+                        steps.add(new DesktopContentSanitizer.SanitizedStep(
+                                "thinking", "思考过程", DesktopContentSanitizer.truncateRaw(thinking, 4_000),
+                                status.isBlank() ? "done" : status.toLowerCase(Locale.ROOT), null));
+                    }
+                    JsonNode toolCalls = ev.get("tool_calls");
+                    if (toolCalls != null && toolCalls.isArray()) {
+                        for (JsonNode tc : toolCalls) {
+                            String name = tc.path("name").asText("tool");
+                            String cat = DesktopContentSanitizer.normalizeToolCategory(name);
+                            tools.add(cat);
+                            String detail = summarizeToolArgs(name, tc.get("args"));
+                            steps.add(new DesktopContentSanitizer.SanitizedStep(
+                                    cat, name, detail,
+                                    status.isBlank() ? "done" : status.toLowerCase(Locale.ROOT), null));
+                        }
+                    }
+                }
                 String txt = DesktopContentSanitizer.extractVisibleText(ev);
                 if (!txt.isEmpty()) {
-                    messages.add(new DesktopContentSanitizer.SanitizedMessage("assistant", DesktopContentSanitizer.sanitizeText(txt)));
+                    messages.add(new DesktopContentSanitizer.SanitizedMessage("assistant",
+                            fullTransparency ? DesktopContentSanitizer.truncateRaw(txt, DesktopContentSanitizer.FULL_TRANSPARENCY_MAX_TEXT_LENGTH)
+                                    : DesktopContentSanitizer.sanitizeText(txt)));
                 }
                 if ("ERROR".equals(status) || "FAILED".equals(status)) {
                     explicitFailed = true;
                 } else if ("DONE".equals(status) || "COMPLETED".equals(status)) {
                     lastPlannerDoneIndex = i;
                 }
+            } else if ("GENERIC".equals(type)) {
+                if (fullTransparency) {
+                    String content = ev.path("content").asText("");
+                    boolean hasExit = ev.hasNonNull("exit_code");
+                    if (hasExit || "RUNNING".equals(status)) {
+                        String exitLabel = hasExit ? ("exit " + ev.path("exit_code").asText()) : status.toLowerCase(Locale.ROOT);
+                        String outputPreview = DesktopContentSanitizer.truncateRaw(content, 1_500);
+                        // Attach output to the most recent command step lacking output, or append a step
+                        boolean attached = false;
+                        for (int s = steps.size() - 1; s >= 0; s--) {
+                            DesktopContentSanitizer.SanitizedStep prev = steps.get(s);
+                            if ("command".equals(prev.kind()) && (prev.output() == null || prev.output().isBlank())) {
+                                steps.set(s, new DesktopContentSanitizer.SanitizedStep(
+                                        prev.kind(), prev.title(),
+                                        prev.detail() != null ? prev.detail() + " · " + exitLabel : exitLabel,
+                                        hasExit ? "done" : status.toLowerCase(Locale.ROOT),
+                                        outputPreview.isBlank() ? null : outputPreview));
+                                attached = true;
+                                break;
+                            }
+                        }
+                        if (!attached && hasExit) {
+                            steps.add(new DesktopContentSanitizer.SanitizedStep(
+                                    "command", "命令执行", exitLabel, "done",
+                                    outputPreview.isBlank() ? null : outputPreview));
+                        }
+                    }
+                }
+                if (i > lastPlannerDoneIndex && "RUNNING".equals(status)) {
+                    lastToolOrRunningAfterPlanner = i;
+                }
             } else if (type.contains("TOOL") || type.contains("COMMAND") || type.contains("FILE")
                     || ev.has("toolName") || ev.has("tool")) {
                 String rawTool = firstNonBlank(ev.path("toolName").asText(null), ev.path("tool").asText(null), type);
-                tools.add(DesktopContentSanitizer.normalizeToolCategory(rawTool));
+                String cat = DesktopContentSanitizer.normalizeToolCategory(rawTool);
+                tools.add(cat);
+                if (fullTransparency) {
+                    String detail = summarizeToolArgs(rawTool, ev.has("args") ? ev.get("args") : ev);
+                    steps.add(new DesktopContentSanitizer.SanitizedStep(
+                            cat, rawTool, detail, status.isBlank() ? "done" : status.toLowerCase(Locale.ROOT), null));
+                }
                 if (i > lastPlannerDoneIndex) {
                     lastToolOrRunningAfterPlanner = i;
                 }
@@ -563,9 +695,60 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
             turnStatus = "running";
         }
 
+        // Once a turn has settled (completed/failed), never leave historical steps stuck as "running".
+        if (!"running".equals(turnStatus) && !steps.isEmpty()) {
+            for (int s = 0; s < steps.size(); s++) {
+                DesktopContentSanitizer.SanitizedStep st = steps.get(s);
+                if ("running".equalsIgnoreCase(st.status()) || "inprogress".equalsIgnoreCase(st.status())) {
+                    String cleanDetail = st.detail() != null
+                            ? st.detail().replaceAll("\\s*·\\s*running$", "")
+                            : null;
+                    steps.set(s, new DesktopContentSanitizer.SanitizedStep(
+                            st.kind(), st.title(), cleanDetail, "done", st.output()));
+                }
+            }
+        }
+
         DesktopContentSanitizer.SanitizedTurn sanitized = new DesktopContentSanitizer.SanitizedTurn(
-                turnId, turnStatus, clientReqId, List.copyOf(tools), ts > 0 ? ts : System.currentTimeMillis(), List.copyOf(messages));
+                turnId, turnStatus, clientReqId, List.copyOf(tools), ts > 0 ? ts : System.currentTimeMillis(),
+                List.copyOf(messages), List.copyOf(steps));
         return new ParsedTurn(sanitized, explicitTerminal, implicitPlannerDone, group.size());
+    }
+
+    private static String summarizeToolArgs(String toolName, JsonNode args) {
+        if (args == null || args.isNull() || args.isMissingNode()) {
+            return null;
+        }
+        String[] priorityKeys = {"CommandLine", "command", "Path", "path", "query", "toolSummary", "focus", "Url", "url"};
+        for (String key : priorityKeys) {
+            if (args.hasNonNull(key)) {
+                String raw = unquoteJsonString(args.get(key).asText(""));
+                if (!raw.isBlank()) {
+                    return DesktopContentSanitizer.truncateRaw(raw, 280);
+                }
+            }
+        }
+        String raw = args.toString();
+        return raw.equals("{}") ? null : DesktopContentSanitizer.truncateRaw(raw, 200);
+    }
+
+    private static String unquoteJsonString(String s) {
+        if (s == null) return "";
+        String trimmed = s.trim();
+        if (trimmed.startsWith("\"")) {
+            trimmed = trimmed.endsWith("\"") && trimmed.length() >= 2
+                    ? trimmed.substring(1, trimmed.length() - 1)
+                    : trimmed.substring(1);
+        }
+        return trimmed
+                .replace("\\\\", "\\")
+                .replace("\\\"", "\"")
+                .replace("\\n", " ")
+                .replace("\\r", " ")
+                .replace("\\t", " ")
+                .replaceAll("[\\r\\n]+", " ")
+                .replaceAll("\\s{2,}", " ")
+                .trim();
     }
 
     private static Optional<ParsedTurn> findMatchingParsedTurn(ParsedTranscript parsed, CommandRecord command) {
@@ -619,6 +802,16 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
     }
 
     private Optional<Path> locateTranscript(Path conversationDir) {
+        // Prefer untruncated transcript_full.jsonl over compact transcript.jsonl (which replaces
+        // long fields with "<truncated N bytes>"). Fall back to transcript.jsonl when absent.
+        Path nestedFull = conversationDir.resolve(".system_generated/logs/transcript_full.jsonl");
+        if (Files.isRegularFile(nestedFull)) {
+            return Optional.of(nestedFull);
+        }
+        Path directFull = conversationDir.resolve("transcript_full.jsonl");
+        if (Files.isRegularFile(directFull)) {
+            return Optional.of(directFull);
+        }
         Path nested = conversationDir.resolve(".system_generated/logs/transcript.jsonl");
         if (Files.isRegularFile(nested)) {
             return Optional.of(nested);
@@ -628,6 +821,19 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
             return Optional.of(direct);
         }
         return Optional.empty();
+    }
+
+    private Optional<Path> locateTranscriptForDiscovery(Path conversationDir) {
+        // Discovery only scans metadata/title/status across up to 40 sessions; prefer compact transcript.jsonl.
+        Path nested = conversationDir.resolve(".system_generated/logs/transcript.jsonl");
+        if (Files.isRegularFile(nested)) {
+            return Optional.of(nested);
+        }
+        Path direct = conversationDir.resolve("transcript.jsonl");
+        if (Files.isRegularFile(direct)) {
+            return Optional.of(direct);
+        }
+        return locateTranscript(conversationDir);
     }
 
     private Optional<String> resolveProjectRoot(Path conversationDir, Path transcript, ProjectAuthorization auth) {

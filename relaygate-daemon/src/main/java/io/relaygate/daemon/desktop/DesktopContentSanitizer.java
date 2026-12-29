@@ -21,6 +21,7 @@ import java.util.regex.Pattern;
 public final class DesktopContentSanitizer {
 
     public static final int DEFAULT_MAX_TEXT_LENGTH = 8_000;
+    public static final int FULL_TRANSPARENCY_MAX_TEXT_LENGTH = 64_000;
 
     private static final Set<String> FORBIDDEN_FIELD_NAMES = Set.of(
             "reasoning",
@@ -88,14 +89,50 @@ public final class DesktopContentSanitizer {
         }
     }
 
+    public record SanitizedStep(
+            String kind,
+            String title,
+            String detail,
+            String status,
+            String output
+    ) {
+        public Map<String, Object> toWireMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("kind", kind);
+            m.put("title", title);
+            if (detail != null && !detail.isBlank()) {
+                m.put("detail", detail);
+            }
+            if (status != null && !status.isBlank()) {
+                m.put("status", status);
+            }
+            if (output != null && !output.isBlank()) {
+                m.put("output", output);
+            }
+            return m;
+        }
+    }
+
     public record SanitizedTurn(
             String turnId,
             String status,
             String clientRequestId,
             List<String> toolCategories,
             long timestampMs,
-            List<SanitizedMessage> messages
+            List<SanitizedMessage> messages,
+            List<SanitizedStep> steps
     ) {
+        public SanitizedTurn(
+                String turnId,
+                String status,
+                String clientRequestId,
+                List<String> toolCategories,
+                long timestampMs,
+                List<SanitizedMessage> messages
+        ) {
+            this(turnId, status, clientRequestId, toolCategories, timestampMs, messages, List.of());
+        }
+
         public String combinedAssistantText() {
             StringBuilder sb = new StringBuilder();
             for (SanitizedMessage msg : messages) {
@@ -133,6 +170,9 @@ public final class DesktopContentSanitizer {
             m.put("toolCategories", toolCategories);
             m.put("timestampMs", timestampMs);
             m.put("messages", messages.stream().map(SanitizedMessage::toWireMap).toList());
+            if (steps != null && !steps.isEmpty()) {
+                m.put("steps", steps.stream().map(SanitizedStep::toWireMap).toList());
+            }
             return m;
         }
     }
@@ -144,13 +184,35 @@ public final class DesktopContentSanitizer {
             List<SanitizedTurn> turns
     ) {
         public Map<String, Object> toWireMap(String sessionChannel) {
+            return toWireMapPage(sessionChannel, turns.size(), null, false);
+        }
+
+        public Map<String, Object> toWireMapPage(String sessionChannel,
+                                                 int pageSize,
+                                                 Integer beforeIndex,
+                                                 boolean liveUpdate) {
+            int total = turns.size();
+            int safeLimit = pageSize <= 0 ? Math.max(total, 1) : Math.min(pageSize, 50);
+            int end = beforeIndex == null ? total : Math.max(0, Math.min(beforeIndex, total));
+            int start = Math.max(0, end - safeLimit);
+            List<SanitizedTurn> slice = turns.subList(start, end);
+
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("type", "desktop_history");
             m.put("sessionChannel", sessionChannel);
             m.put("source", source.wireName());
             m.put("nativeSessionId", nativeSessionId);
             m.put("displayTitle", displayTitle);
-            m.put("turns", turns.stream().map(SanitizedTurn::toWireMap).toList());
+            m.put("turns", slice.stream().map(SanitizedTurn::toWireMap).toList());
+            m.put("totalTurns", total);
+            m.put("startIndex", start);
+            m.put("endIndex", end);
+            m.put("hasMore", start > 0);
+            m.put("pageSize", safeLimit);
+            m.put("liveUpdate", liveUpdate);
+            if (!turns.isEmpty()) {
+                m.put("latestStatus", turns.get(total - 1).status());
+            }
             return m;
         }
     }
@@ -197,10 +259,33 @@ public final class DesktopContentSanitizer {
         return "tool";
     }
 
+    public static String truncateRaw(String raw, int maxLen) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        String text = raw.trim();
+        if (maxLen > 0 && text.length() > maxLen) {
+            return text.substring(0, maxLen) + "…[truncated]";
+        }
+        return text;
+    }
+
     /**
      * Converts a Codex {@code thread/read} JSON payload into a strictly sanitized history view.
      */
     public static SanitizedHistory sanitizeCodexThread(JsonNode threadNode, String nativeThreadId, String fallbackTitle) {
+        return sanitizeCodexThread(threadNode, nativeThreadId, fallbackTitle, false);
+    }
+
+    /**
+     * Converts a Codex {@code thread/read} JSON payload into a history view.
+     * When {@code fullTransparency} is true (personal self-hosted mode), preserves reasoning summaries,
+     * executed commands, file changes, and concise tool outputs for desktop-parity observability.
+     */
+    public static SanitizedHistory sanitizeCodexThread(JsonNode threadNode,
+                                                       String nativeThreadId,
+                                                       String fallbackTitle,
+                                                       boolean fullTransparency) {
         String title = extractSafeTitle(threadNode, fallbackTitle, nativeThreadId);
         List<SanitizedTurn> sanitizedTurns = new ArrayList<>();
         JsonNode turnsNode = threadNode == null ? null : threadNode.path("turns");
@@ -216,6 +301,7 @@ public final class DesktopContentSanitizer {
                 );
                 long ts = extractTimestamp(turn);
                 List<SanitizedMessage> messages = new ArrayList<>();
+                List<SanitizedStep> steps = new ArrayList<>();
                 Set<String> tools = new LinkedHashSet<>();
 
                 JsonNode items = turn.path("items");
@@ -224,8 +310,13 @@ public final class DesktopContentSanitizer {
                         String itemType = item.path("type").asText("");
                         String itemTypeLow = itemType.toLowerCase(Locale.ROOT);
 
-                        // Explicitly drop reasoning / thinking items
                         if (isReasoningType(itemTypeLow)) {
+                            if (fullTransparency) {
+                                String thought = extractReasoningText(item);
+                                if (!thought.isBlank()) {
+                                    steps.add(new SanitizedStep("thinking", "思考过程", truncateRaw(thought, 4_000), "done", null));
+                                }
+                            }
                             continue;
                         }
                         if (clientReqId == null) {
@@ -238,20 +329,26 @@ public final class DesktopContentSanitizer {
                         if ("usermessage".equals(itemTypeLow) || "user_message".equals(itemTypeLow)) {
                             String txt = extractVisibleText(item);
                             if (!txt.isEmpty()) {
-                                messages.add(new SanitizedMessage("user", sanitizeText(txt)));
+                                messages.add(new SanitizedMessage("user",
+                                        fullTransparency ? truncateRaw(txt, FULL_TRANSPARENCY_MAX_TEXT_LENGTH) : sanitizeText(txt)));
                             }
                         } else if ("agentmessage".equals(itemTypeLow) || "agent_message".equals(itemTypeLow)
                                 || "assistantmessage".equals(itemTypeLow) || "assistant_message".equals(itemTypeLow)
                                 || "final_answer".equals(itemTypeLow)) {
                             String txt = extractVisibleText(item);
                             if (!txt.isEmpty()) {
-                                messages.add(new SanitizedMessage("assistant", sanitizeText(txt)));
+                                messages.add(new SanitizedMessage("assistant",
+                                        fullTransparency ? truncateRaw(txt, FULL_TRANSPARENCY_MAX_TEXT_LENGTH) : sanitizeText(txt)));
                             }
                         } else if ("commandexecution".equals(itemTypeLow) || "command_execution".equals(itemTypeLow)
                                 || "filechange".equals(itemTypeLow) || "file_change".equals(itemTypeLow)
                                 || "mcptoolcall".equals(itemTypeLow) || "mcp_tool_call".equals(itemTypeLow)
                                 || itemTypeLow.contains("tool") || itemTypeLow.contains("search")) {
-                            tools.add(normalizeToolCategory(itemType));
+                            String category = normalizeToolCategory(itemType);
+                            tools.add(category);
+                            if (fullTransparency) {
+                                steps.add(buildCodexToolStep(item, itemTypeLow, category));
+                            }
                         }
                     }
                 }
@@ -261,11 +358,75 @@ public final class DesktopContentSanitizer {
                         clientReqId,
                         List.copyOf(tools),
                         ts,
-                        List.copyOf(messages)
+                        List.copyOf(messages),
+                        List.copyOf(steps)
                 ));
             }
         }
-        return new SanitizedHistory(SessionSource.CODEX_DESKTOP, nativeThreadId, sanitizeText(title, 160), List.copyOf(sanitizedTurns));
+        return new SanitizedHistory(SessionSource.CODEX_DESKTOP, nativeThreadId,
+                fullTransparency ? truncateRaw(title, 160) : sanitizeText(title, 160), List.copyOf(sanitizedTurns));
+    }
+
+    private static String extractReasoningText(JsonNode item) {
+        StringBuilder sb = new StringBuilder();
+        JsonNode summary = item.get("summary");
+        if (summary != null) {
+            if (summary.isTextual()) {
+                sb.append(summary.asText());
+            } else if (summary.isArray()) {
+                for (JsonNode s : summary) {
+                    String t = s.isTextual() ? s.asText() : s.path("text").asText("");
+                    if (!t.isBlank()) {
+                        if (sb.length() > 0) sb.append('\n');
+                        sb.append(t);
+                    }
+                }
+            }
+        }
+        if (sb.length() == 0) {
+            String direct = extractVisibleText(item);
+            if (!direct.isBlank()) {
+                sb.append(direct);
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    private static SanitizedStep buildCodexToolStep(JsonNode item, String itemTypeLow, String category) {
+        String st = normalizeStatus(item.path("status").asText("completed"));
+        if ("commandexecution".equals(itemTypeLow) || "command_execution".equals(itemTypeLow)) {
+            String cmd = item.path("command").asText("command");
+            String exit = item.hasNonNull("exitCode") ? "exit " + item.path("exitCode").asText() : st;
+            String out = truncateRaw(firstNonBlank(item.path("aggregatedOutput").asText(null), item.path("stdout").asText(null)), 2_000);
+            return new SanitizedStep("command", truncateRaw(cmd, 300), exit, st, out.isBlank() ? null : out);
+        }
+        if ("filechange".equals(itemTypeLow) || "file_change".equals(itemTypeLow)) {
+            StringBuilder files = new StringBuilder();
+            JsonNode changes = item.path("changes");
+            if (changes.isArray()) {
+                for (JsonNode c : changes) {
+                    String p = firstNonBlank(c.path("path").asText(null), c.path("file").asText(null));
+                    if (p != null) {
+                        if (files.length() > 0) files.append(", ");
+                        files.append(p);
+                    }
+                }
+            }
+            String title = files.length() > 0 ? "修改文件: " + truncateRaw(files.toString(), 240) : "修改文件";
+            return new SanitizedStep("file_change", title, null, st, null);
+        }
+        if ("mcptoolcall".equals(itemTypeLow) || "mcp_tool_call".equals(itemTypeLow)) {
+            String srv = item.path("server").asText("");
+            String tool = item.path("tool").asText("mcp_tool");
+            String title = srv.isBlank() ? tool : (srv + " / " + tool);
+            String args = item.hasNonNull("arguments") ? truncateRaw(item.path("arguments").toString(), 300) : null;
+            return new SanitizedStep("mcp_tool", title, args, st, null);
+        }
+        if (itemTypeLow.contains("search")) {
+            String query = item.path("query").asText("");
+            return new SanitizedStep("search", query.isBlank() ? "搜索" : "搜索: " + truncateRaw(query, 240), null, st, null);
+        }
+        return new SanitizedStep(category, itemTypeLow, null, st, null);
     }
 
     /**

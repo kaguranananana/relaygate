@@ -490,8 +490,17 @@ async function main() {
     }
     st.seenLocalSeqs.add(localSeq);
     if (typeof f.seq === 'number') {
+      st.serverSeqByLocalSeq.set(localSeq, f.seq);
       if (f.seq <= st.maxServerSeq) st.reorderedServerSeq++;
       else st.maxServerSeq = f.seq;
+    }
+    while (st.seenLocalSeqs.has(st.contiguousLocalSeq + 1)) {
+      st.contiguousLocalSeq++;
+      const sSeq = st.serverSeqByLocalSeq.get(st.contiguousLocalSeq);
+      if (typeof sSeq === 'number' && sSeq > st.contiguousServerSeq) {
+        st.contiguousServerSeq = sSeq;
+      }
+      st.serverSeqByLocalSeq.delete(st.contiguousLocalSeq);
     }
     if (localSeq <= st.maxLocalSeq) {
       if (!st.inReplayWindow) st.reorderedLocalSeq++;
@@ -546,7 +555,7 @@ async function main() {
             unexpectedHealthyCloses++;
             entry.migrating = true;
             const fallbackGw = (targetGwIdx === 1 && gw2Down) ? 2 : targetGwIdx;
-            const replayCursor = st.maxServerSeq > 0 ? st.maxServerSeq : 0;
+            const replayCursor = st.contiguousServerSeq > 0 ? st.contiguousServerSeq : 0;
             subscribeHealthy(streamIdx, fallbackGw, replayCursor, 'unexpected-close').catch((err) => {
               recordReconnectError('unexpected-close', streamIdx, err);
             });
@@ -580,7 +589,7 @@ async function main() {
   async function migrateFromGw2(streamIdx, faultStartedPerfMs) {
     const st = healthyStates.get(streamIdx);
     const fallbackGw = streamIdx % 2 === 0 ? 2 : 0; // gw-3 or gw-1
-    await subscribeHealthy(streamIdx, fallbackGw, st.maxServerSeq > 0 ? st.maxServerSeq : 0, 'gw2-migrate');
+    await subscribeHealthy(streamIdx, fallbackGw, st.contiguousServerSeq > 0 ? st.contiguousServerSeq : 0, 'gw2-migrate');
     gw2MigrationLatenciesMs.push(performance.now() - faultStartedPerfMs);
   }
 
@@ -613,6 +622,9 @@ async function main() {
       seenLocalSeqs: new Set(),
       maxLocalSeq: -1,
       maxServerSeq: 0,
+      contiguousLocalSeq: -1,
+      contiguousServerSeq: 0,
+      serverSeqByLocalSeq: new Map(),
       overlapDuplicates: 0,
       unexpectedDuplicates: 0,
       reorderedLocalSeq: 0,
@@ -738,7 +750,7 @@ async function main() {
           let nextGw = (cur.gwIdx + 1) % GATEWAYS.length;
           if (gw2Down && nextGw === 1) nextGw = 2;
           const st = healthyStates.get(idx);
-          return subscribeHealthy(idx, nextGw, st.maxServerSeq > 0 ? st.maxServerSeq : 0, 'wave');
+          return subscribeHealthy(idx, nextGw, st.contiguousServerSeq > 0 ? st.contiguousServerSeq : 0, 'wave');
         })
       ).finally(() => { reconnectWaveInFlight = false; });
     }
@@ -770,6 +782,23 @@ async function main() {
         await waitClusterReady(opts.busMode, 90000);
         const recoveryMs = Date.now() - startIssuedAt;
         gw2Down = false;
+
+        // Allow restarted gw-2 2s to drain any tail frames left in its instance topic,
+        // then heal streams with any contiguous gap while still well inside Redis RingBuffer window.
+        await sleep(2000);
+        const gapStreams = [...healthyStates.entries()]
+          .filter(([, st]) => st.contiguousLocalSeq < st.maxLocalSeq)
+          .map(([idx]) => idx);
+        if (gapStreams.length > 0) {
+          await Promise.allSettled(
+            gapStreams.map((idx) => {
+              const st = healthyStates.get(idx);
+              const cur = healthySubs.get(idx);
+              const targetGw = cur ? cur.gwIdx : st.initialSubGwIdx;
+              return subscribeHealthy(idx, targetGw, st.contiguousServerSeq > 0 ? st.contiguousServerSeq : 0, 'post-recovery-heal');
+            })
+          );
+        }
 
         gw2ChaosReport = {
           skipped: false,
@@ -809,14 +838,15 @@ async function main() {
         } else {
           const st = healthyStates.get(s);
           const p = getPublisher(st.pubGwIdx, s);
-          if (!p) continue;
+          if (!p) { localSeqCounter[s]--; continue; }
           const msgId = `${runId}-m-${s}-${seq}`;
           try {
             p.send({ frameType: 'data', id: msgId, channel: channels[s], payload: { s, seq, text: healthyPad } });
             st.sentLocalSeqs.add(seq);
             sentTimes.set(msgId, performance.now());
           } catch {
-            // Do not count failed local send as delivered gap
+            // Roll back localSeq so contiguousLocalSeq tracks only sent frames
+            localSeqCounter[s]--;
           }
         }
       }
@@ -846,7 +876,7 @@ async function main() {
     await Promise.allSettled(
       missingStreams.map((s) => {
         const st = healthyStates.get(s);
-        const replayCursor = st.maxServerSeq > 0 ? st.maxServerSeq : 0;
+        const replayCursor = st.contiguousServerSeq > 0 ? st.contiguousServerSeq : 0;
         return subscribeHealthy(s, st.initialSubGwIdx === 1 && gw2Down ? 2 : st.initialSubGwIdx, replayCursor, 'final-reconcile');
       })
     );

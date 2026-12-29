@@ -280,4 +280,92 @@ class AntigravityDesktopSessionBridgeTest {
             httpServer.stop(0);
         }
     }
+
+    @Test
+    void prefersTranscriptFullOverCompactTruncatedTranscriptAndPreservesLongFullTransparencyReply() throws Exception {
+        Path brainDir = Files.createDirectories(tempDir.resolve("brain-full"));
+        Path convDir = Files.createDirectories(brainDir.resolve("conv-full/.system_generated/logs"));
+        Path allowed = Files.createDirectories(tempDir.resolve("workspace-full"));
+        Files.writeString(brainDir.resolve("conv-full/metadata.json"),
+                mapper.writeValueAsString(Map.of("projectRoot", allowed.toString(), "title", "Long Table")));
+
+        String compactContent = "| **OpenJDK 17** | 1 GiB 容器下 `-Xmx512m` 触发 JDK 人体\n<truncated 3310 bytes>\n按这个标准，接下来只需要补做 2 件事";
+        String longSuffix = "详述条目 ".repeat(2_000); // > 8,000 chars to verify fullTransparency limit
+        String fullContent = "| **OpenJDK 17** | 1 GiB 容器下 `-Xmx512m` 触发 JDK 人体工学选到 `SerialGC` 属于基础 JVM 配置疏漏 | 视作压测前置环境修正 |\n\n"
+                + longSuffix + "\n按这个标准，接下来只需要补做 2 件事";
+
+        Files.writeString(convDir.resolve("transcript.jsonl"),
+                mapper.writeValueAsString(Map.of("type", "USER_INPUT", "turnId", "t1", "content", "分析压测结果")) + "\n"
+                        + mapper.writeValueAsString(Map.of(
+                        "type", "PLANNER_RESPONSE",
+                        "status", "DONE",
+                        "content", compactContent,
+                        "truncated_fields", List.of("content"))) + "\n");
+        Files.writeString(convDir.resolve("transcript_full.jsonl"),
+                mapper.writeValueAsString(Map.of("type", "USER_INPUT", "turnId", "t1", "content", "分析压测结果")) + "\n"
+                        + mapper.writeValueAsString(Map.of(
+                        "type", "PLANNER_RESPONSE",
+                        "status", "DONE",
+                        "content", fullContent)) + "\n");
+
+        ProjectAuthorization auth = new ProjectAuthorization(List.of(allowed));
+        SessionBindingStore store = new SessionBindingStore(tempDir.resolve("state-full"), mapper, auth);
+        AntigravityDesktopSessionBridge bridge = new AntigravityDesktopSessionBridge(
+                brainDir, null, null, mapper, 100L, 100L, 5_000L, true);
+
+        List<DiscoveredDesktopSession> discovered = bridge.discover(auth, store);
+        assertEquals(1, discovered.size());
+        assertEquals("conv-full", discovered.get(0).nativeSessionId());
+
+        SessionBinding binding = store.bind(SessionSource.ANTIGRAVITY_DESKTOP, "conv-full", allowed.toString(), "Long Table", Set.of());
+        DesktopContentSanitizer.SanitizedHistory history = bridge.readHistory(binding);
+        assertEquals(1, history.turns().size());
+        String assistantText = history.turns().get(0).combinedAssistantText();
+        assertFalse(assistantText.contains("<truncated 3310 bytes>"), "must read transcript_full.jsonl instead of compact truncated log");
+        assertFalse(assistantText.endsWith("…[truncated]"), "must preserve long full-transparency reply (>8k chars)");
+        assertTrue(assistantText.contains("触发 JDK 人体工学选到 `SerialGC` 属于基础 JVM 配置疏漏"));
+        assertTrue(assistantText.contains("按这个标准，接下来只需要补做 2 件事"));
+        assertTrue(assistantText.length() > 10_000);
+    }
+
+    @Test
+    void doesNotSplitTurnsOnInternalSystemMessagesAndFinalizesRunningStepsOnCompletedTurn() throws Exception {
+        Path brainDir = Files.createDirectories(tempDir.resolve("brain-clean-steps"));
+        Path convDir = Files.createDirectories(brainDir.resolve("conv-clean/.system_generated/logs"));
+        Path allowed = Files.createDirectories(tempDir.resolve("workspace-clean"));
+        Files.writeString(brainDir.resolve("conv-clean/metadata.json"),
+                mapper.writeValueAsString(Map.of("projectRoot", allowed.toString(), "title", "Clean Steps")));
+
+        String fullJsonl = ""
+                + mapper.writeValueAsString(Map.of("type", "USER_INPUT", "turnId", "t1", "content", "<USER_REQUEST>\n帮我修 bug\n</USER_REQUEST>")) + "\n"
+                + mapper.writeValueAsString(Map.of(
+                "type", "PLANNER_RESPONSE",
+                "status", "DONE",
+                "tool_calls", List.of(Map.of("name", "run_command", "args", Map.of("CommandLine", "\"python3 -c 'print(\\\"hi\\\")\\n'\""))))) + "\n"
+                + mapper.writeValueAsString(Map.of("type", "GENERIC", "status", "RUNNING", "content", "running in bg")) + "\n"
+                + mapper.writeValueAsString(Map.of("type", "SYSTEM_MESSAGE", "status", "DONE",
+                "content", "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n<SYSTEM_MESSAGE>task finished</SYSTEM_MESSAGE>")) + "\n"
+                + mapper.writeValueAsString(Map.of("type", "PLANNER_RESPONSE", "status", "DONE", "content", "已经修好了。")) + "\n";
+        Files.writeString(convDir.resolve("transcript_full.jsonl"), fullJsonl);
+
+        ProjectAuthorization auth = new ProjectAuthorization(List.of(allowed));
+        SessionBindingStore store = new SessionBindingStore(tempDir.resolve("state-clean"), mapper, auth);
+        SessionBinding binding = store.bind(SessionSource.ANTIGRAVITY_DESKTOP, "conv-clean", allowed.toString(), "Clean Steps", Set.of());
+        AntigravityDesktopSessionBridge bridge = new AntigravityDesktopSessionBridge(
+                brainDir, null, null, mapper, 100L, 100L, 5_000L, true);
+
+        DesktopContentSanitizer.SanitizedHistory history = bridge.readHistory(binding);
+        assertEquals(1, history.turns().size(), "internal SYSTEM_MESSAGE must not split a single user turn");
+        DesktopContentSanitizer.SanitizedTurn turn = history.turns().get(0);
+        assertEquals("completed", turn.status());
+        assertEquals("已经修好了。", turn.combinedAssistantText());
+        assertFalse(turn.steps().isEmpty());
+        for (DesktopContentSanitizer.SanitizedStep st : turn.steps()) {
+            assertFalse("running".equalsIgnoreCase(st.status()), "completed turn must not keep steps stuck in running");
+            if (st.detail() != null) {
+                assertFalse(st.detail().contains("\\n"), "command summary must unescape \\n: " + st.detail());
+                assertFalse(st.detail().contains("\\\""), "command summary must unescape \\\": " + st.detail());
+            }
+        }
+    }
 }

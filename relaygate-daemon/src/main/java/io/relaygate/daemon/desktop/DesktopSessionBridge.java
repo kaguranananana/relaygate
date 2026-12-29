@@ -37,6 +37,10 @@ public interface DesktopSessionBridge extends AutoCloseable {
 
     ReconcileOutcome reconcile(SessionBinding binding, CommandRecord command);
 
+    default boolean cancelQueued(SessionBinding binding, CommandRecord command) {
+        return false;
+    }
+
     @Override
     default void close() {
     }

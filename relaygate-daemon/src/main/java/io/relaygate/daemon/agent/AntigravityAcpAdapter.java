@@ -41,13 +41,14 @@ public class AntigravityAcpAdapter implements AgentAdapter {
     private final ObjectMapper mapper;
     private final ApprovalRegistry approvalRegistry;
     private final ConcurrentHashMap<String, SessionState> sessions = new ConcurrentHashMap<>();
-    private volatile List<Map<String, String>> cachedModels = List.of();
+    private volatile List<Map<String, Object>> cachedModels = List.of();
     private volatile long cachedModelsAtMs = 0L;
 
     private static final class SessionState {
         final ChannelName channel;
         final JsonRpcStdioClient client;
         final String sessionId;
+        final String cwd;
         volatile String activeModel;
         volatile String activeRunId;
         volatile String activeCorrelationId;
@@ -56,10 +57,11 @@ public class AntigravityAcpAdapter implements AgentAdapter {
         volatile EventSink sink;
         final AtomicBoolean closed = new AtomicBoolean(false);
 
-        SessionState(ChannelName channel, JsonRpcStdioClient client, String sessionId) {
+        SessionState(ChannelName channel, JsonRpcStdioClient client, String sessionId, String cwd) {
             this.channel = channel;
             this.client = client;
             this.sessionId = sessionId;
+            this.cwd = cwd;
         }
     }
 
@@ -90,7 +92,7 @@ public class AntigravityAcpAdapter implements AgentAdapter {
     }
 
     @Override
-    public List<Map<String, String>> listModels() {
+    public List<Map<String, Object>> listModels() {
         long now = System.currentTimeMillis();
         if (!cachedModels.isEmpty() && now - cachedModelsAtMs < 300_000L) {
             return cachedModels;
@@ -100,22 +102,17 @@ public class AntigravityAcpAdapter implements AgentAdapter {
                     .directory(workDir)
                     .redirectErrorStream(true)
                     .start();
-            List<Map<String, String>> out = new java.util.ArrayList<>();
+            StringBuilder raw = new StringBuilder();
             try (java.io.BufferedReader br = new java.io.BufferedReader(
                     new java.io.InputStreamReader(proc.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = br.readLine()) != null) {
-                    int tab = line.indexOf('\t');
-                    if (tab <= 0) continue;
-                    String id = line.substring(0, tab).trim();
-                    String name = line.substring(tab + 1).trim();
-                    if (!id.isBlank() && !name.isBlank()) {
-                        out.add(Map.of("id", id, "name", name));
-                    }
+                    raw.append(line).append('\n');
                 }
             }
             proc.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
             proc.destroyForcibly();
+            List<Map<String, Object>> out = parseAgyModelsOutput(raw.toString());
             if (!out.isEmpty()) {
                 cachedModels = List.copyOf(out);
                 cachedModelsAtMs = now;
@@ -124,6 +121,87 @@ public class AntigravityAcpAdapter implements AgentAdapter {
         } catch (Exception e) {
             return cachedModels;
         }
+    }
+
+    static List<Map<String, Object>> parseAgyModelsOutput(String rawOutput) {
+        if (rawOutput == null || rawOutput.isBlank()) {
+            return List.of();
+        }
+        java.util.regex.Pattern ansi = java.util.regex.Pattern.compile("\\u001B\\[[;\\d]*[ -/]*[@-~]");
+        java.util.regex.Pattern rowPattern = java.util.regex.Pattern.compile("^([A-Za-z0-9._-]+)(?:\\t|\\s{2,})(.+)$");
+        java.util.regex.Pattern effortSuffix = java.util.regex.Pattern.compile("^(.*?)\\s*\\((Low|Medium|High|XHigh|Max)\\)\\s*$",
+                java.util.regex.Pattern.CASE_INSENSITIVE);
+        List<String> effortOrder = List.of("low", "medium", "high", "xhigh", "max");
+
+        final class Group {
+            final String baseName;
+            final Map<String, String> effortToModelId = new LinkedHashMap<>();
+            String standaloneId;
+            Group(String baseName) {
+                this.baseName = baseName;
+            }
+        }
+        Map<String, Group> groups = new LinkedHashMap<>();
+
+        String cleaned = ansi.matcher(rawOutput).replaceAll("");
+        for (String line : cleaned.split("\\R")) {
+            // Strip spinner carriage-return prefixes if present
+            int cr = line.lastIndexOf('\r');
+            String trimmed = (cr >= 0 ? line.substring(cr + 1) : line).trim();
+            if (trimmed.isEmpty() || trimmed.toLowerCase(java.util.Locale.ROOT).startsWith("fetching")) {
+                continue;
+            }
+            java.util.regex.Matcher m = rowPattern.matcher(trimmed);
+            if (!m.matches()) {
+                continue;
+            }
+            String id = m.group(1).trim();
+            String displayName = m.group(2).trim();
+            java.util.regex.Matcher em = effortSuffix.matcher(displayName);
+            if (em.matches()) {
+                String baseName = em.group(1).trim();
+                String effort = em.group(2).trim().toLowerCase(java.util.Locale.ROOT);
+                Group g = groups.computeIfAbsent(baseName, Group::new);
+                g.effortToModelId.put(effort, id);
+            } else {
+                Group g = groups.computeIfAbsent(displayName, Group::new);
+                g.standaloneId = id;
+            }
+        }
+
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (Group g : groups.values()) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            if (!g.effortToModelId.isEmpty()) {
+                List<String> sortedEfforts = new java.util.ArrayList<>();
+                for (String e : effortOrder) {
+                    if (g.effortToModelId.containsKey(e)) {
+                        sortedEfforts.add(e);
+                    }
+                }
+                for (String e : g.effortToModelId.keySet()) {
+                    if (!sortedEfforts.contains(e)) {
+                        sortedEfforts.add(e);
+                    }
+                }
+                String defaultEffort = sortedEfforts.contains("medium") ? "medium"
+                        : (sortedEfforts.contains("high") ? "high" : sortedEfforts.get(0));
+                String defaultModelId = g.effortToModelId.get(defaultEffort);
+                entry.put("id", defaultModelId);
+                entry.put("name", g.baseName);
+                entry.put("efforts", List.copyOf(sortedEfforts));
+                entry.put("defaultEffort", defaultEffort);
+                entry.put("effortModelMap", Map.copyOf(g.effortToModelId));
+            } else if (g.standaloneId != null) {
+                entry.put("id", g.standaloneId);
+                entry.put("name", g.baseName);
+                entry.put("efforts", List.of());
+            } else {
+                continue;
+            }
+            out.add(entry);
+        }
+        return out;
     }
 
     @Override
@@ -143,15 +221,21 @@ public class AntigravityAcpAdapter implements AgentAdapter {
                             "correlationId", request.correlationId(),
                             "requestAtMs", request.requestedAtMs()));
 
-            if (request.model() != null && !request.model().isBlank()
-                    && !request.model().trim().equals(state.activeModel)) {
+            String resolvedModel = resolveModelId(request.model(), request.reasoningEffort());
+            if (resolvedModel != null && !resolvedModel.isBlank()
+                    && !resolvedModel.equals(state.activeModel)) {
                 try {
                     state.client.requestSync("session/set_model", Map.of(
                             "sessionId", state.sessionId,
-                            "modelId", request.model().trim()
+                            "modelId", resolvedModel
                     ), 10);
-                    state.activeModel = request.model().trim();
-                } catch (Exception ignored) {
+                    state.activeModel = resolvedModel;
+                } catch (Exception modelErr) {
+                    sink.emit(request.sessionChannel(), "err-" + UUID.randomUUID(),
+                            orderedMap("type", "error", "engine", engine(), "runId", request.runId(),
+                                    "message", "failed to switch model to " + resolvedModel + ": " + modelErr.getMessage()),
+                            Map.of("engine", engine(), "runId", request.runId(), "correlationId", request.correlationId()));
+                    return;
                 }
             }
 
@@ -225,10 +309,47 @@ public class AntigravityAcpAdapter implements AgentAdapter {
         }
     }
 
+    @SuppressWarnings("unchecked")
+    String resolveModelId(String requestedModel, String requestedEffort) {
+        if (requestedModel == null || requestedModel.isBlank()) {
+            return null;
+        }
+        String trimmed = requestedModel.trim();
+        if (requestedEffort == null || requestedEffort.isBlank()) {
+            return trimmed;
+        }
+        String eff = requestedEffort.trim().toLowerCase(java.util.Locale.ROOT);
+        for (Map<String, Object> entry : cachedModels) {
+            Object rawMap = entry.get("effortModelMap");
+            if (!(rawMap instanceof Map<?, ?> map)) {
+                continue;
+            }
+            boolean matchesEntry = trimmed.equals(entry.get("id"))
+                    || trimmed.equalsIgnoreCase(String.valueOf(entry.get("name")))
+                    || map.values().stream().anyMatch(v -> trimmed.equals(String.valueOf(v)));
+            if (matchesEntry && map.containsKey(eff)) {
+                return String.valueOf(map.get(eff));
+            }
+        }
+        return trimmed;
+    }
+
+    private String resolveCwd(TurnRequest request) {
+        if (request != null && request.cwd() != null && !request.cwd().isBlank()) {
+            File dir = new File(request.cwd().trim());
+            if (dir.isDirectory()) {
+                return dir.getAbsolutePath();
+            }
+        }
+        return workDir.getAbsolutePath();
+    }
+
     private SessionState getOrCreateSession(TurnRequest request, EventSink sink) throws Exception {
         String key = request.sessionChannel().value();
+        String effectiveCwd = resolveCwd(request);
+        File effectiveDir = new File(effectiveCwd);
         SessionState existing = sessions.get(key);
-        if (existing != null && existing.client.isAlive()) {
+        if (existing != null && existing.client.isAlive() && java.util.Objects.equals(existing.cwd, effectiveCwd)) {
             return existing;
         }
         if (existing != null) {
@@ -239,7 +360,7 @@ public class AntigravityAcpAdapter implements AgentAdapter {
         final SessionState[] holder = new SessionState[1];
         JsonRpcStdioClient client = new JsonRpcStdioClient(
                 List.of(agyBinary, "acp", "--stdio", "--disable-telemetry"),
-                workDir,
+                effectiveDir,
                 mapper,
                 (method, params) -> {
                     SessionState s = holder[0];
@@ -273,12 +394,12 @@ public class AntigravityAcpAdapter implements AgentAdapter {
             if (request.resumeThreadId() != null && !request.resumeThreadId().isBlank()) {
                 resp = client.requestSync("session/resume", Map.of(
                         "sessionId", request.resumeThreadId(),
-                        "cwd", workDir.getAbsolutePath(),
+                        "cwd", effectiveCwd,
                         "mcpServers", List.of()
                 ), 20);
             } else {
                 resp = client.requestSync("session/new", Map.of(
-                        "cwd", workDir.getAbsolutePath(),
+                        "cwd", effectiveCwd,
                         "mcpServers", List.of()
                 ), 20);
             }
@@ -286,7 +407,7 @@ public class AntigravityAcpAdapter implements AgentAdapter {
             if (sessionId == null || sessionId.isBlank()) {
                 throw new IllegalStateException("antigravity acp did not return sessionId");
             }
-            SessionState created = new SessionState(request.sessionChannel(), client, sessionId);
+            SessionState created = new SessionState(request.sessionChannel(), client, sessionId, effectiveCwd);
             created.sink = sink;
             holder[0] = created;
             sessions.put(key, created);
@@ -330,12 +451,35 @@ public class AntigravityAcpAdapter implements AgentAdapter {
                     orderedMap("type", "chunk", "engine", engine(), "runId", runId,
                             "delta", delta, "firstDelta", isFirst),
                     meta);
+        } else if ("agent_thought_chunk".equals(type)) {
+            String delta = upd.path("content").path("text").asText("");
+            if (!delta.isEmpty()) {
+                sink.emit(state.channel, "think-" + UUID.randomUUID(),
+                        orderedMap("type", "thinking_chunk", "engine", engine(), "runId", runId, "delta", delta),
+                        Map.of("engine", engine(), "runId", runId, "correlationId", corr));
+            }
         } else if ("tool_call".equals(type) || "tool_call_update".equals(type)) {
+            Map<String, Object> toolPayload = orderedMap("type", "tool_status", "engine", engine(), "runId", runId,
+                    "tool", upd.path("kind").asText("tool"),
+                    "status", upd.path("status").asText("running"),
+                    "itemId", upd.path("toolCallId").asText(""));
+            String title = upd.path("title").asText("");
+            if (!title.isBlank()) {
+                toolPayload.put("detail", title.length() > 300 ? title.substring(0, 300) + "…" : title);
+            } else if (upd.hasNonNull("rawInput")) {
+                String rawIn = upd.get("rawInput").toString();
+                if (!rawIn.isBlank() && !"{}".equals(rawIn)) {
+                    toolPayload.put("detail", rawIn.length() > 300 ? rawIn.substring(0, 300) + "…" : rawIn);
+                }
+            }
+            if (upd.hasNonNull("rawOutput")) {
+                String rawOut = upd.get("rawOutput").isTextual() ? upd.get("rawOutput").asText() : upd.get("rawOutput").toString();
+                if (!rawOut.isBlank()) {
+                    toolPayload.put("output", rawOut.length() > 1500 ? rawOut.substring(0, 1500) + "…" : rawOut);
+                }
+            }
             sink.emit(state.channel, "tool-" + UUID.randomUUID(),
-                    orderedMap("type", "tool_status", "engine", engine(), "runId", runId,
-                            "tool", upd.path("kind").asText("tool"),
-                            "status", upd.path("status").asText("running"),
-                            "itemId", upd.path("toolCallId").asText("")),
+                    toolPayload,
                     Map.of("engine", engine(), "runId", runId, "correlationId", corr));
         }
     }

@@ -26,12 +26,14 @@ const ALLOWED_RAW = (process.env.RELAYGATE_SIDECAR_ALLOWED_CONVERSATIONS || '').
 const ALLOWED_CONVERSATIONS = new Set(
   ALLOWED_RAW.split(',').map((s) => s.trim()).filter((s) => s && s !== '*')
 );
+const DYNAMIC_ALLOWED_CONVERSATIONS = new Set();
 const BINDINGS_FILE = (process.env.RELAYGATE_SIDECAR_BINDINGS_FILE || '').trim();
 const CONVERSATION_ID_RE = /^[A-Za-z0-9._-]+$/;
+const MODEL_ID_RE = /^[A-Za-z0-9._-]+$/;
 const MAX_BODY_BYTES = 128 * 1024;
 
 function isConversationAllowed(conversationId) {
-  if (ALLOWED_CONVERSATIONS.has(conversationId)) {
+  if (ALLOWED_CONVERSATIONS.has(conversationId) || DYNAMIC_ALLOWED_CONVERSATIONS.has(conversationId)) {
     return true;
   }
   if (!BINDINGS_FILE) {
@@ -182,6 +184,66 @@ async function handleSendMessage(req, res) {
   }
 }
 
+async function handleNewConversation(req, res) {
+  if (!constantTimeTokenMatch(req.headers.authorization || '')) {
+    return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+  }
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, err.status || 400, { ok: false, error: err.message });
+  }
+  const prompt = String(body.prompt || '').trim();
+  const model = String(body.model || '').trim();
+  const title = String(body.title || '').trim();
+  if (!prompt) {
+    return sendJson(res, 400, { ok: false, error: 'missing prompt' });
+  }
+  const args = ['new-conversation'];
+  if (model && MODEL_ID_RE.test(model)) {
+    args.push(`--model=${model}`);
+  }
+  if (title) {
+    args.push(`--title=${title.slice(0, 100)}`);
+  }
+  args.push(prompt);
+  try {
+    const { stdout } = await execFileAsync(
+      AGENTAPI_BIN,
+      args,
+      { timeout: 15_000, maxBuffer: 1024 * 1024 }
+    );
+    let conversationId = '';
+    try {
+      const parsed = JSON.parse(stdout || '{}');
+      conversationId = parsed?.response?.newConversation?.conversationId
+        || parsed?.response?.conversationId
+        || parsed?.conversationId
+        || parsed?.id
+        || '';
+    } catch {
+      const uuidMatch = String(stdout || '').match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+      if (uuidMatch) conversationId = uuidMatch[0];
+    }
+    if (!conversationId || !CONVERSATION_ID_RE.test(conversationId)) {
+      return sendJson(res, 502, { ok: false, error: 'agentapi new-conversation returned no conversationId' });
+    }
+    DYNAMIC_ALLOWED_CONVERSATIONS.add(conversationId);
+    return sendJson(res, 200, {
+      ok: true,
+      conversationId,
+      title: title || prompt.slice(0, 80),
+    });
+  } catch (err) {
+    const code = err?.code === 'ENOENT' ? 503 : 502;
+    return sendJson(res, code, {
+      ok: false,
+      error: err?.code === 'ENOENT' ? 'agentapi_unavailable' : (err?.message || 'agentapi new-conversation failed'),
+    });
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const remote = req.socket?.remoteAddress || '';
   if (remote && remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') {
@@ -193,6 +255,9 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === 'POST' && url === '/send-message') {
     return handleSendMessage(req, res);
+  }
+  if (req.method === 'POST' && url === '/new-conversation') {
+    return handleNewConversation(req, res);
   }
   return sendJson(res, 404, { ok: false, error: 'not found' });
 });

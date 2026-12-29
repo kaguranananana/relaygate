@@ -76,4 +76,40 @@ class DesktopContentSanitizerTest {
         assertFalse(cleaned.containsKey("stdout"));
         assertEquals(Map.of("summary", "Bearer [REDACTED]"), cleaned.get("nested"));
     }
+
+    @Test
+    void fullTransparencyPreservesThinkingCommandsAndOutputs() throws Exception {
+        String rawThread = """
+                {
+                  "id": "th-full",
+                  "title": "Debug build",
+                  "turns": [
+                    {
+                      "id": "turn-1",
+                      "status": "completed",
+                      "items": [
+                        { "type": "userMessage", "content": [{ "type": "text", "text": "run mvn test" }] },
+                        { "type": "reasoning", "summary": ["Checking Maven build logs"] },
+                        { "type": "commandExecution", "command": "mvn test", "status": "completed", "exitCode": 0, "aggregatedOutput": "BUILD SUCCESS" },
+                        { "type": "fileChange", "status": "completed", "changes": [{ "path": "web-console/index.html" }] },
+                        { "type": "agentMessage", "text": "All tests passed." }
+                      ]
+                    }
+                  ]
+                }
+                """;
+        JsonNode node = mapper.readTree(rawThread);
+        DesktopContentSanitizer.SanitizedHistory history =
+                DesktopContentSanitizer.sanitizeCodexThread(node, "th-full", "fallback", true);
+        assertEquals(1, history.turns().size());
+        List<DesktopContentSanitizer.SanitizedStep> steps = history.turns().get(0).steps();
+        assertEquals(3, steps.size());
+        assertEquals("thinking", steps.get(0).kind());
+        assertEquals("Checking Maven build logs", steps.get(0).detail());
+        assertEquals("command", steps.get(1).kind());
+        assertEquals("mvn test", steps.get(1).title());
+        assertEquals("BUILD SUCCESS", steps.get(1).output());
+        assertEquals("file_change", steps.get(2).kind());
+        assertTrue(steps.get(2).title().contains("web-console/index.html"));
+    }
 }

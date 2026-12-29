@@ -157,6 +157,23 @@ public final class StdioCodexDesktopTransport implements CodexDesktopTransport {
         }
     }
 
+    @Override
+    public boolean queueDelete(String threadId, String queuedSubmissionId) {
+        if (threadId == null || threadId.isBlank() || queuedSubmissionId == null || queuedSubmissionId.isBlank()) {
+            return false;
+        }
+        JsonRpcStdioClient rpc = ensureClient();
+        try {
+            rpc.requestSync("thread/queue/delete", Map.of(
+                    "threadId", threadId,
+                    "queuedSubmissionId", queuedSubmissionId
+            ), rpcTimeoutSeconds);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private DesktopBridgeException translateException(String method, Exception e) {
         String msg = String.valueOf(e.getMessage());
         String low = msg.toLowerCase(Locale.ROOT);

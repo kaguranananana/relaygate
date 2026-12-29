@@ -11,23 +11,56 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Coordinates authorized desktop session discovery, persistent 1:1 binding, privacy-sanitized
- * history reads, idempotent follow-up delivery, and restart/explicit reconciliation.
+ * history reads, live desktop watching, idempotent follow-up delivery, queued cancellation,
+ * and restart/explicit reconciliation.
  *
  * <p>Guarantees that desktop follow-ups NEVER fall back to shell execution when a binding is
  * missing, unauthorized, or its native transport/sidecar is unavailable.</p>
  */
 public final class DesktopSessionRouter implements AutoCloseable {
 
+    static final int DEFAULT_HISTORY_PAGE_SIZE = 20;
+    private static final long DEFAULT_WATCH_INTERVAL_MILLIS = 2_500L;
+    private static final long WATCH_IDLE_TTL_MILLIS = 15 * 60_000L;
+
     private final String deviceId;
     private final SessionBindingStore bindingStore;
     private final CommandExecutionTracker commandTracker;
     private final Map<SessionSource, DesktopSessionBridge> bridges;
     private final ExecutorService executor;
+    private final long watchIntervalMillis;
+    private final ScheduledExecutorService watchScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "daemon-desktop-watch");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ConcurrentHashMap<String, WatchEntry> activeWatches = new ConcurrentHashMap<>();
+
+    private static final class WatchEntry {
+        final ChannelName channel;
+        final SessionBinding binding;
+        final DesktopSessionBridge.DesktopEventSink sink;
+        final ConcurrentHashMap<String, Long> watchers = new ConcurrentHashMap<>();
+        volatile String lastFingerprint;
+        volatile String lastTurnId;
+        volatile String lastTurnStatus;
+        volatile ScheduledFuture<?> future;
+
+        WatchEntry(ChannelName channel, SessionBinding binding, DesktopSessionBridge.DesktopEventSink sink) {
+            this.channel = channel;
+            this.binding = binding;
+            this.sink = sink;
+        }
+    }
 
     public DesktopSessionRouter(String deviceId,
                                 SessionBindingStore bindingStore,
@@ -38,7 +71,7 @@ public final class DesktopSessionRouter implements AutoCloseable {
                     Thread t = new Thread(r, "daemon-desktop-bridge");
                     t.setDaemon(true);
                     return t;
-                }));
+                }), DEFAULT_WATCH_INTERVAL_MILLIS);
     }
 
     public DesktopSessionRouter(String deviceId,
@@ -46,11 +79,21 @@ public final class DesktopSessionRouter implements AutoCloseable {
                                 CommandExecutionTracker commandTracker,
                                 Map<SessionSource, DesktopSessionBridge> bridges,
                                 ExecutorService executor) {
+        this(deviceId, bindingStore, commandTracker, bridges, executor, DEFAULT_WATCH_INTERVAL_MILLIS);
+    }
+
+    DesktopSessionRouter(String deviceId,
+                         SessionBindingStore bindingStore,
+                         CommandExecutionTracker commandTracker,
+                         Map<SessionSource, DesktopSessionBridge> bridges,
+                         ExecutorService executor,
+                         long watchIntervalMillis) {
         this.deviceId = deviceId;
         this.bindingStore = bindingStore;
         this.commandTracker = commandTracker;
         this.bridges = Map.copyOf(bridges);
         this.executor = executor;
+        this.watchIntervalMillis = Math.max(20L, watchIntervalMillis);
     }
 
     public SessionBindingStore bindingStore() {
@@ -146,12 +189,33 @@ public final class DesktopSessionRouter implements AutoCloseable {
     }
 
     public void readHistory(ChannelName sessionChannel, DesktopSessionBridge.DesktopEventSink sink) {
+        readHistory(sessionChannel, null, null, sink);
+    }
+
+    public void readHistory(ChannelName sessionChannel,
+                            Integer limit,
+                            Integer beforeIndex,
+                            DesktopSessionBridge.DesktopEventSink sink) {
         try {
             SessionBinding binding = bindingStore.requireBinding(sessionChannel.value());
             DesktopSessionBridge bridge = requireBridge(binding.source());
             DesktopContentSanitizer.SanitizedHistory history = bridge.readHistory(binding);
+            int pageSize = (limit == null || limit <= 0) ? DEFAULT_HISTORY_PAGE_SIZE : Math.min(limit, 50);
+            Map<String, Object> wire = history.toWireMapPage(sessionChannel.value(), pageSize, beforeIndex, false);
+            // Refresh watch fingerprint if this session is actively watched
+            WatchEntry watch = activeWatches.get(sessionChannel.value());
+            if (watch != null && beforeIndex == null) {
+                long extended = System.currentTimeMillis() + WATCH_IDLE_TTL_MILLIS;
+                watch.watchers.replaceAll((id, oldExp) -> Math.max(oldExp, extended));
+                watch.lastFingerprint = computeHistoryFingerprint(history);
+                if (!history.turns().isEmpty()) {
+                    DesktopContentSanitizer.SanitizedTurn last = history.turns().get(history.turns().size() - 1);
+                    watch.lastTurnId = last.turnId();
+                    watch.lastTurnStatus = last.status();
+                }
+            }
             sink.emit(sessionChannel, "hist-" + UUID.randomUUID(),
-                    history.toWireMap(sessionChannel.value()),
+                    wire,
                     Map.of("kind", "desktop_history", "source", binding.source().wireName(),
                             "relaygateSessionId", binding.relaygateSessionId()));
         } catch (DesktopBridgeException e) {
@@ -159,6 +223,207 @@ public final class DesktopSessionRouter implements AutoCloseable {
         } catch (Exception e) {
             emitError(sink, sessionChannel, "native_rpc_error", String.valueOf(e.getMessage()), null);
         }
+    }
+
+    public void watchSession(ChannelName sessionChannel, DesktopSessionBridge.DesktopEventSink sink) {
+        watchSession(sessionChannel, "default", sink);
+    }
+
+    public void watchSession(ChannelName sessionChannel, String watcherId, DesktopSessionBridge.DesktopEventSink sink) {
+        Optional<SessionBinding> bindingOpt = bindingStore.findByRelaygateSessionId(sessionChannel.value());
+        if (bindingOpt.isEmpty()) {
+            return;
+        }
+        SessionBinding binding = bindingOpt.get();
+        if (!bindingStore.projectAuthorization().isAuthorized(binding.projectRoot())) {
+            return;
+        }
+        DesktopSessionBridge bridge = bridges.get(binding.source());
+        if (bridge == null) {
+            return;
+        }
+        String normalizedWatcher = (watcherId == null || watcherId.isBlank()) ? "default" : watcherId.trim();
+        long expiresAt = System.currentTimeMillis() + WATCH_IDLE_TTL_MILLIS;
+        activeWatches.compute(sessionChannel.value(), (key, existing) -> {
+            if (existing != null) {
+                existing.watchers.put(normalizedWatcher, expiresAt);
+                return existing;
+            }
+            WatchEntry entry = new WatchEntry(sessionChannel, binding, sink);
+            entry.watchers.put(normalizedWatcher, expiresAt);
+            entry.future = watchScheduler.scheduleWithFixedDelay(
+                    () -> pollWatchedSession(entry, bridge),
+                    watchIntervalMillis,
+                    watchIntervalMillis,
+                    TimeUnit.MILLISECONDS);
+            return entry;
+        });
+    }
+
+    public void unwatchSession(ChannelName sessionChannel) {
+        unwatchSession(sessionChannel, "default");
+    }
+
+    public void unwatchSession(ChannelName sessionChannel, String watcherId) {
+        if (sessionChannel == null) {
+            return;
+        }
+        String normalizedWatcher = (watcherId == null || watcherId.isBlank()) ? "default" : watcherId.trim();
+        activeWatches.computeIfPresent(sessionChannel.value(), (key, existing) -> {
+            existing.watchers.remove(normalizedWatcher);
+            if (existing.watchers.isEmpty()) {
+                if (existing.future != null) {
+                    existing.future.cancel(false);
+                }
+                return null;
+            }
+            return existing;
+        });
+    }
+
+    int activeWatcherCount(ChannelName sessionChannel) {
+        WatchEntry entry = activeWatches.get(sessionChannel.value());
+        return entry == null ? 0 : entry.watchers.size();
+    }
+
+    private void pollWatchedSession(WatchEntry entry, DesktopSessionBridge bridge) {
+        long now = System.currentTimeMillis();
+        boolean alive = activeWatches.computeIfPresent(entry.channel.value(), (key, cur) -> {
+            if (cur != entry) {
+                return cur;
+            }
+            cur.watchers.entrySet().removeIf(e -> e.getValue() < now);
+            if (cur.watchers.isEmpty()) {
+                if (cur.future != null) {
+                    cur.future.cancel(false);
+                }
+                return null;
+            }
+            return cur;
+        }) == entry;
+        if (!alive) {
+            return;
+        }
+        try {
+            DesktopContentSanitizer.SanitizedHistory history = bridge.readHistory(entry.binding);
+            String fp = computeHistoryFingerprint(history);
+            String prevFp = entry.lastFingerprint;
+            String prevStatus = entry.lastTurnStatus;
+            String prevTurnId = entry.lastTurnId;
+
+            DesktopContentSanitizer.SanitizedTurn lastTurn = history.turns().isEmpty()
+                    ? null : history.turns().get(history.turns().size() - 1);
+            entry.lastFingerprint = fp;
+            if (lastTurn != null) {
+                entry.lastTurnId = lastTurn.turnId();
+                entry.lastTurnStatus = lastTurn.status();
+            }
+
+            if (prevFp == null || prevFp.equals(fp)) {
+                return;
+            }
+            Map<String, Object> wire = history.toWireMapPage(
+                    entry.channel.value(), DEFAULT_HISTORY_PAGE_SIZE, null, true);
+            entry.sink.emit(entry.channel, "hist-live-" + UUID.randomUUID(),
+                    wire,
+                    Map.of("kind", "desktop_history", "source", entry.binding.source().wireName(),
+                            "relaygateSessionId", entry.binding.relaygateSessionId(), "liveUpdate", true));
+
+            if (lastTurn != null && isTerminalStatus(lastTurn.status())
+                    && (prevStatus == null || !isTerminalStatus(prevStatus) || !lastTurn.turnId().equals(prevTurnId))) {
+                emitDesktopTurnCompletedOnce(entry.sink, entry.channel, entry.binding, lastTurn);
+            }
+        } catch (Exception ignored) {
+            // Transient watch error; retry next tick without tearing down watch.
+        }
+    }
+
+    private void emitDesktopTurnCompletedOnce(DesktopSessionBridge.DesktopEventSink sink,
+                                              ChannelName ch,
+                                              SessionBinding binding,
+                                              DesktopContentSanitizer.SanitizedTurn turn) {
+        String turnKey = turn.turnId();
+        if (!commandTracker.claimCompletionNotification(binding.relaygateSessionId(), turnKey, turnKey)) {
+            return;
+        }
+        String dedupKey = commandTracker.dedupKey(binding.relaygateSessionId(), turnKey, turnKey);
+        String status = ("failed".equals(turn.status()) || "error".equals(turn.status())) ? "failed" : "completed";
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("type", "turn_completed");
+        payload.put("sessionChannel", ch.value());
+        payload.put("relaygateSessionId", binding.relaygateSessionId());
+        payload.put("source", binding.source().wireName());
+        payload.put("nativeSessionId", binding.nativeSessionId());
+        payload.put("turnId", turnKey);
+        payload.put("status", status);
+        String summary = turn.combinedAssistantText();
+        if (summary != null && !summary.isBlank()) {
+            payload.put("summary", DesktopContentSanitizer.sanitizeText(summary, 500));
+        }
+        payload.put("dedupKey", dedupKey);
+        payload.put("completedAtMs", System.currentTimeMillis());
+        sink.emit(ch, "tcd-" + UUID.nameUUIDFromBytes(dedupKey.getBytes(StandardCharsets.UTF_8)),
+                payload,
+                Map.of("kind", "turn_completed", "source", binding.source().wireName(), "dedupKey", dedupKey));
+    }
+
+    private static boolean isTerminalStatus(String status) {
+        if (status == null) {
+            return false;
+        }
+        String s = status.toLowerCase(Locale.ROOT);
+        return "completed".equals(s) || "done".equals(s) || "failed".equals(s) || "error".equals(s);
+    }
+
+    private static String computeHistoryFingerprint(DesktopContentSanitizer.SanitizedHistory history) {
+        int count = history.turns().size();
+        if (count == 0) {
+            return "0";
+        }
+        DesktopContentSanitizer.SanitizedTurn last = history.turns().get(count - 1);
+        int msgChars = 0;
+        for (DesktopContentSanitizer.SanitizedMessage m : last.messages()) {
+            if (m.text() != null) {
+                msgChars += m.text().length();
+            }
+        }
+        int stepChars = 0;
+        if (last.steps() != null) {
+            for (DesktopContentSanitizer.SanitizedStep st : last.steps()) {
+                if (st.detail() != null) stepChars += st.detail().length();
+                if (st.output() != null) stepChars += st.output().length();
+            }
+        }
+        return count + "|" + last.turnId() + "|" + last.status() + "|"
+                + last.messages().size() + "|" + msgChars + "|"
+                + last.toolCategories().size() + "|"
+                + (last.steps() == null ? 0 : last.steps().size()) + "|" + stepChars;
+    }
+
+    public boolean cancelPendingQueued(ChannelName sessionChannel, DesktopSessionBridge.DesktopEventSink sink) {
+        Optional<SessionBinding> bindingOpt = bindingStore.findByRelaygateSessionId(sessionChannel.value());
+        if (bindingOpt.isEmpty()) {
+            return false;
+        }
+        SessionBinding binding = bindingOpt.get();
+        DesktopSessionBridge bridge = bridges.get(binding.source());
+        if (bridge == null) {
+            return false;
+        }
+        List<CommandRecord> pending = commandTracker.listPendingForSession(binding.relaygateSessionId());
+        for (int i = pending.size() - 1; i >= 0; i--) {
+            CommandRecord cmd = pending.get(i);
+            if (cmd.state() == CommandState.QUEUED && bridge.cancelQueued(binding, cmd)) {
+                CommandRecord cancelled = commandTracker.markFailed(
+                        binding.relaygateSessionId(),
+                        cmd.clientRequestId(),
+                        "cancelled_by_user",
+                        "已撤回尚未执行的排队指令");
+                emitCommandStatus(sink, binding.sessionChannel(), cancelled, false);
+                return true;
+            }
+        }
+        return false;
     }
 
     public void submitFollowUp(ChannelName sessionChannel,
@@ -395,6 +660,13 @@ public final class DesktopSessionRouter implements AutoCloseable {
 
     @Override
     public void close() {
+        for (WatchEntry entry : activeWatches.values()) {
+            if (entry.future != null) {
+                entry.future.cancel(false);
+            }
+        }
+        activeWatches.clear();
+        watchScheduler.shutdownNow();
         executor.shutdownNow();
         bridges.values().forEach(DesktopSessionBridge::close);
     }

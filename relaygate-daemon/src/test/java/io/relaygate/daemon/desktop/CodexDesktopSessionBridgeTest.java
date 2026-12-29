@@ -175,4 +175,50 @@ class CodexDesktopSessionBridgeTest {
             transport.close();
         }
     }
+
+    @Test
+    void withdrawsQueuedFollowUpViaThreadQueueDelete() throws Exception {
+        Path allowed = Files.createDirectories(tempDir.resolve("allowed-cancel"));
+        Path mockCodex = writeMockCodex("""
+                import readline from 'node:readline';
+                let queue = [{ id: 'qs-99', clientUserMessageId: 'req-99' }];
+                const rl = readline.createInterface({ input: process.stdin });
+                function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
+                rl.on('line', (line) => {
+                  const msg = JSON.parse(line);
+                  if (!msg.method) return;
+                  if (msg.method === 'initialize') {
+                    return send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: { experimentalApi: true } } });
+                  }
+                  if (msg.method === 'initialized') return;
+                  if (msg.method === 'thread/queue/list') {
+                    return send({ jsonrpc: '2.0', id: msg.id, result: { data: queue } });
+                  }
+                  if (msg.method === 'thread/queue/delete') {
+                    queue = queue.filter(q => q.id !== msg.params.queuedSubmissionId);
+                    return send({ jsonrpc: '2.0', id: msg.id, result: { deleted: true } });
+                  }
+                  send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'method not found' } });
+                });
+                """);
+        ProjectAuthorization auth = new ProjectAuthorization(List.of(allowed));
+        Path stateDir = tempDir.resolve("state-cancel");
+        SessionBindingStore bindingStore = new SessionBindingStore(stateDir, mapper, auth);
+        CommandExecutionTracker tracker = new CommandExecutionTracker(stateDir, mapper);
+        StdioCodexDesktopTransport transport = new StdioCodexDesktopTransport(mockCodex.toString(), allowed.toFile(), mapper, 5L);
+
+        try (CodexDesktopSessionBridge bridge = new CodexDesktopSessionBridge(transport, 40L, 5_000L, 5_000L, 10_000L);
+             DesktopSessionRouter router = new DesktopSessionRouter("mac-1", bindingStore, tracker, Map.of(SessionSource.CODEX_DESKTOP, bridge))) {
+            SessionBinding binding = bindingStore.bind(SessionSource.CODEX_DESKTOP, "th-cancel", allowed.toString(), "Cancel", Set.of());
+            tracker.beginOrGet(binding, "req-99", "cancel me", 0, List.of());
+            tracker.markQueued(binding.relaygateSessionId(), "req-99", "qs-99");
+            List<Map<String, Object>> events = new ArrayList<>();
+            boolean cancelled = router.cancelPendingQueued(binding.sessionChannel(), (ch, id, payload, meta) -> events.add(payload));
+            assertTrue(cancelled);
+            CommandRecord rec = tracker.find(binding.relaygateSessionId(), "req-99").orElseThrow();
+            assertEquals(CommandState.FAILED, rec.state());
+            assertEquals("cancelled_by_user", rec.lastErrorCode());
+            assertEquals(1, events.size());
+        }
+    }
 }

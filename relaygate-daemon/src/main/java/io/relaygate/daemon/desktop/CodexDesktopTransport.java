@@ -20,6 +20,10 @@ public interface CodexDesktopTransport extends AutoCloseable {
 
     List<JsonNode> queueList(String threadId);
 
+    default boolean queueDelete(String threadId, String queuedSubmissionId) {
+        return false;
+    }
+
     @Override
     default void close() {
     }

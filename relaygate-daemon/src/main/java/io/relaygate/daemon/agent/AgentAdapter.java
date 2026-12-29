@@ -22,7 +22,9 @@ public interface AgentAdapter extends AutoCloseable {
             String resumeThreadId,
             boolean ephemeral,
             long requestedAtMs,
-            String model
+            String model,
+            String reasoningEffort,
+            String cwd
     ) {
         public TurnRequest(ChannelName sessionChannel,
                            String runId,
@@ -31,7 +33,18 @@ public interface AgentAdapter extends AutoCloseable {
                            String resumeThreadId,
                            boolean ephemeral,
                            long requestedAtMs) {
-            this(sessionChannel, runId, correlationId, content, resumeThreadId, ephemeral, requestedAtMs, null);
+            this(sessionChannel, runId, correlationId, content, resumeThreadId, ephemeral, requestedAtMs, null, null, null);
+        }
+
+        public TurnRequest(ChannelName sessionChannel,
+                           String runId,
+                           String correlationId,
+                           String content,
+                           String resumeThreadId,
+                           boolean ephemeral,
+                           long requestedAtMs,
+                           String model) {
+            this(sessionChannel, runId, correlationId, content, resumeThreadId, ephemeral, requestedAtMs, model, null, null);
         }
     }
 
@@ -45,7 +58,7 @@ public interface AgentAdapter extends AutoCloseable {
 
     Map<String, Object> boundaries();
 
-    default List<Map<String, String>> listModels() {
+    default List<Map<String, Object>> listModels() {
         return List.of();
     }
 

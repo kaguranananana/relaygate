@@ -61,10 +61,15 @@ import java.util.concurrent.atomic.AtomicReference;
 public class LocalAgentDaemon {
 
     private static final long HEARTBEAT_INTERVAL_SECONDS = 20L;
+    private static final long DEFAULT_TOKEN_REFRESH_SECONDS = 12L * 3_600L;
+    private static final long MIN_TOKEN_REFRESH_COOLDOWN_MS = 5_000L;
+    private static final int MAX_SEEN_INBOUND_IDS = 2_048;
     private static final long INITIAL_RECONNECT_MILLIS = 1_000L;
     private static final long MAX_RECONNECT_MILLIS = 15_000L;
     private static final long STABLE_CONNECTION_MILLIS = 10_000L;
     private static final long SEND_TIMEOUT_SECONDS = 10L;
+    // Keep each WebSocket text fragment well below Netty's 64 KiB maxFrameBytes even for 3-byte UTF-8 CJK text.
+    static final int MAX_WS_FRAME_CHARS = 16_000;
 
     private final URI baseServerUri;
     private final String nodeId;
@@ -74,6 +79,7 @@ public class LocalAgentDaemon {
     private final String userId;
     private final String accessPasscode;
     private final File workDir;
+    private final ProjectAuthorization projectAuthorization;
     private final WSEnvelopeCodec codec = new WSEnvelopeCodec();
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
@@ -105,9 +111,21 @@ public class LocalAgentDaemon {
     private static final int MAX_DIAG_META_PER_SESSION = 100;
     private final ApprovalRegistry approvalRegistry = new ApprovalRegistry(120_000L);
     private final Map<String, AgentAdapter> adapters;
+    private final AntigravityDesktopSessionBridge agyDesktopBridge;
     private final DesktopSessionRouter desktopRouter;
     private final EventBatchArchiver archiver;
     private final AtomicReference<String> bearerToken;
+    private final AtomicLong lastTokenRefreshMs = new AtomicLong(0L);
+    private final Object tokenRefreshLock = new Object();
+    private final AtomicBoolean hasSubscribedDaemon = new AtomicBoolean(false);
+    private final AtomicLong lastDaemonSeq = new AtomicLong(0L);
+    private final AtomicLong lastSubscribedLatestSeq = new AtomicLong(0L);
+    private final Map<String, Boolean> seenInboundIds = new LinkedHashMap<>(256, 0.75f, false) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+            return size() > MAX_SEEN_INBOUND_IDS;
+        }
+    };
     private final AtomicBoolean running = new AtomicBoolean(true);
 
     public LocalAgentDaemon(URI serverUri, String nodeId) {
@@ -157,9 +175,9 @@ public class LocalAgentDaemon {
                 "codex", new CodexAppServerAdapter(this.workDir, this.objectMapper, this.approvalRegistry),
                 "antigravity", new AntigravityAcpAdapter(this.workDir, this.objectMapper, this.approvalRegistry)
         );
-        ProjectAuthorization projectAuth = ProjectAuthorization.fromEnvOrDefault(
+        this.projectAuthorization = ProjectAuthorization.fromEnvOrDefault(
                 System.getenv("RELAYGATE_AUTHORIZED_ROOTS"), this.workDir);
-        SessionBindingStore bindingStore = new SessionBindingStore(stateDir, this.objectMapper, projectAuth);
+        SessionBindingStore bindingStore = new SessionBindingStore(stateDir, this.objectMapper, this.projectAuthorization);
         CommandExecutionTracker commandTracker = new CommandExecutionTracker(stateDir, this.objectMapper);
         String codexBin = envOrDefault("RELAYGATE_CODEX_BIN", "codex");
         long codexPollMs = envLong("RELAYGATE_CODEX_POLL_MS", 1_500L);
@@ -171,21 +189,22 @@ public class LocalAgentDaemon {
         String agySidecarToken = System.getenv("RELAYGATE_AGY_SIDECAR_TOKEN");
         long agyPollMs = envLong("RELAYGATE_AGY_POLL_MS", 1_500L);
         long agySettleMs = envLong("RELAYGATE_AGY_SETTLE_MS", 2_000L);
+        boolean fullTransparency = !"false".equalsIgnoreCase(envOrDefault("RELAYGATE_FULL_TRANSPARENCY", "true"));
         DesktopSessionBridge codexDesktop = new CodexDesktopSessionBridge(
                 new StdioCodexDesktopTransport(codexBin, this.workDir, this.objectMapper),
-                codexPollMs, codexInterruptedGraceMs, codexQueueGraceMs, 180_000L);
-        DesktopSessionBridge agyDesktop = new AntigravityDesktopSessionBridge(
-                agyBrainDir, agySidecarUrl, agySidecarToken, this.objectMapper, agyPollMs, agySettleMs, 180_000L);
+                codexPollMs, codexInterruptedGraceMs, codexQueueGraceMs, 180_000L, fullTransparency);
+        this.agyDesktopBridge = new AntigravityDesktopSessionBridge(
+                agyBrainDir, agySidecarUrl, agySidecarToken, this.objectMapper, agyPollMs, agySettleMs, 180_000L, fullTransparency);
         this.desktopRouter = new DesktopSessionRouter(
                 nodeId,
                 bindingStore,
                 commandTracker,
                 Map.of(
                         SessionSource.CODEX_DESKTOP, codexDesktop,
-                        SessionSource.ANTIGRAVITY_DESKTOP, agyDesktop
+                        SessionSource.ANTIGRAVITY_DESKTOP, this.agyDesktopBridge
                 ));
         this.archiver = (this.controlBaseUrl == null)
-                ? null : new EventBatchArchiver(this.controlBaseUrl, bearerToken);
+                ? null : new EventBatchArchiver(this.controlBaseUrl, bearerToken, this::refreshTokenForControlOrNull);
     }
 
     public void start() throws InterruptedException {
@@ -240,6 +259,7 @@ public class LocalAgentDaemon {
         CountDownLatch closed = new CountDownLatch(1);
         StringBuilder frameBuffer = new StringBuilder();
         AtomicReference<ScheduledFuture<?>> pingTask = new AtomicReference<>();
+        AtomicReference<ScheduledFuture<?>> tokenRefreshTask = new AtomicReference<>();
 
         WebSocket ws = httpClient.newWebSocketBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
@@ -247,14 +267,23 @@ public class LocalAgentDaemon {
                     @Override
                     public void onOpen(WebSocket webSocket) {
                         activeSocket.set(webSocket);
+                        WSEnvelope subscribeEnvelope = buildDaemonSubscribeEnvelope();
                         System.out.println("[daemon] connected to " + redactToken(connectUri)
-                                + ", subscribing " + daemonChannel + " (cwd=" + workDir.getAbsolutePath() + ")");
-                        enqueueSend(webSocket, WSEnvelope.builder(WSFrameType.SUBSCRIBE).channel(daemonChannel).build());
+                                + ", subscribing " + daemonChannel
+                                + (subscribeEnvelope.getLastSeq() != null ? " lastSeq=" + subscribeEnvelope.getLastSeq() : "")
+                                + " (cwd=" + workDir.getAbsolutePath() + ")");
+                        enqueueSend(webSocket, subscribeEnvelope);
                         desktopRouter.reconcileAllPendingOnStartup(LocalAgentDaemon.this::emitSessionEvent);
                         pingTask.set(heartbeatScheduler.scheduleAtFixedRate(
                                 () -> enqueueSend(webSocket, WSEnvelope.builder(WSFrameType.PING)
                                         .serverTimestamp(System.currentTimeMillis()).build()),
                                 HEARTBEAT_INTERVAL_SECONDS, HEARTBEAT_INTERVAL_SECONDS, TimeUnit.SECONDS));
+                        if (canRefreshAuthToken()) {
+                            long refreshSec = Math.max(60L, envLong("RELAYGATE_TOKEN_REFRESH_SECONDS", DEFAULT_TOKEN_REFRESH_SECONDS));
+                            tokenRefreshTask.set(heartbeatScheduler.scheduleAtFixedRate(
+                                    () -> refreshTokenForControlOrNull(),
+                                    refreshSec, refreshSec, TimeUnit.SECONDS));
+                        }
                         webSocket.request(1);
                     }
 
@@ -298,36 +327,78 @@ public class LocalAgentDaemon {
             if (task != null) {
                 task.cancel(false);
             }
+            ScheduledFuture<?> refreshTask = tokenRefreshTask.getAndSet(null);
+            if (refreshTask != null) {
+                refreshTask.cancel(false);
+            }
             ws.abort();
         }
     }
 
+    WSEnvelope buildDaemonSubscribeEnvelope() {
+        WSEnvelope.Builder builder = WSEnvelope.builder(WSFrameType.SUBSCRIBE).channel(daemonChannel);
+        if (hasSubscribedDaemon.get()) {
+            builder.lastSeq(lastDaemonSeq.get());
+        }
+        return builder.build();
+    }
+
+    private boolean canRefreshAuthToken() {
+        return controlBaseUrl != null && accessPasscode != null && !accessPasscode.isBlank();
+    }
+
+    private String refreshTokenForControlOrNull() {
+        if (!canRefreshAuthToken()) {
+            return null;
+        }
+        try {
+            return issueFreshAuthToken(false);
+        } catch (Exception e) {
+            System.err.println("[daemon] periodic/401 token refresh failed: " + e.getMessage());
+            return null;
+        }
+    }
+
     @SuppressWarnings("unchecked")
+    private String issueFreshAuthToken(boolean force) throws Exception {
+        synchronized (tokenRefreshLock) {
+            long now = System.currentTimeMillis();
+            String current = bearerToken.get();
+            if (!force && current != null && !current.isBlank()
+                    && (now - lastTokenRefreshMs.get()) < MIN_TOKEN_REFRESH_COOLDOWN_MS) {
+                return current;
+            }
+            Map<String, Object> tokenPayload = Map.of(
+                    "userId", userId,
+                    "role", "daemon",
+                    "deviceId", nodeId,
+                    "passcode", accessPasscode);
+            HttpRequest tokenReq = HttpRequest.newBuilder(URI.create(controlBaseUrl + "/api/v1/auth/token"))
+                    .timeout(Duration.ofSeconds(8))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(tokenPayload)))
+                    .build();
+            HttpResponse<String> tokenResp = httpClient.send(tokenReq, HttpResponse.BodyHandlers.ofString());
+            if (tokenResp.statusCode() >= 300) {
+                throw new IllegalStateException("control token auth failed status=" + tokenResp.statusCode()
+                        + " body=" + tokenResp.body());
+            }
+            Map<String, Object> parsed = objectMapper.readValue(tokenResp.body(), Map.class);
+            String token = String.valueOf(parsed.get("token"));
+            bearerToken.set(token);
+            lastTokenRefreshMs.set(System.currentTimeMillis());
+            if (archiver != null) {
+                archiver.updateBearerToken(token);
+            }
+            return token;
+        }
+    }
+
     private void bootstrapAuthIfConfigured() throws Exception {
-        if (controlBaseUrl == null || accessPasscode == null || accessPasscode.isBlank()) {
+        if (!canRefreshAuthToken()) {
             return;
         }
-        Map<String, Object> tokenPayload = Map.of(
-                "userId", userId,
-                "role", "daemon",
-                "deviceId", nodeId,
-                "passcode", accessPasscode);
-        HttpRequest tokenReq = HttpRequest.newBuilder(URI.create(controlBaseUrl + "/api/v1/auth/token"))
-                .timeout(Duration.ofSeconds(8))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(tokenPayload)))
-                .build();
-        HttpResponse<String> tokenResp = httpClient.send(tokenReq, HttpResponse.BodyHandlers.ofString());
-        if (tokenResp.statusCode() >= 300) {
-            throw new IllegalStateException("control token auth failed status=" + tokenResp.statusCode()
-                    + " body=" + tokenResp.body());
-        }
-        Map<String, Object> parsed = objectMapper.readValue(tokenResp.body(), Map.class);
-        String token = String.valueOf(parsed.get("token"));
-        bearerToken.set(token);
-        if (archiver != null) {
-            archiver.updateBearerToken(token);
-        }
+        String token = issueFreshAuthToken(true);
 
         Map<String, Object> devPayload = Map.of(
                 "deviceId", nodeId,
@@ -347,7 +418,38 @@ public class LocalAgentDaemon {
         System.out.println("[daemon] authenticated & registered device=" + nodeId + " user=" + userId);
     }
 
-    private void handleFrame(WebSocket ws, WSEnvelope envelope) {
+    void handleFrame(WebSocket ws, WSEnvelope envelope) {
+        if (envelope.getFrameType() == WSFrameType.SUBSCRIBED) {
+            if (daemonChannel.value().equals(envelope.getChannel())) {
+                long latestSeq = envelope.getSeq() != null ? envelope.getSeq() : 0L;
+                lastSubscribedLatestSeq.set(latestSeq);
+                if (hasSubscribedDaemon.compareAndSet(false, true) && latestSeq > 0L) {
+                    lastDaemonSeq.accumulateAndGet(latestSeq, Math::max);
+                }
+            }
+            return;
+        }
+        if (envelope.getFrameType() == WSFrameType.CAUGHT_UP) {
+            if (daemonChannel.value().equals(envelope.getChannel())) {
+                hasSubscribedDaemon.set(true);
+                long caughtUpSeq = extractCaughtUpSeq(envelope);
+                if (caughtUpSeq > 0L) {
+                    lastDaemonSeq.accumulateAndGet(caughtUpSeq, Math::max);
+                }
+            }
+            return;
+        }
+        if (envelope.getFrameType() == WSFrameType.ERROR) {
+            if (daemonChannel.value().equals(envelope.getChannel())
+                    && envelope.getPayload() instanceof Map<?, ?> errMap
+                    && "cursor_expired".equals(errMap.get("code"))) {
+                long latest = lastSubscribedLatestSeq.get();
+                if (latest > 0L) {
+                    lastDaemonSeq.accumulateAndGet(latest, Math::max);
+                }
+            }
+            return;
+        }
         if (envelope.getFrameType() == WSFrameType.RECONNECT) {
             System.out.println("[daemon] received RECONNECT directive from gateway, rotating connection");
             sendExecutor.execute(() -> {
@@ -362,8 +464,15 @@ public class LocalAgentDaemon {
         if (envelope.getFrameType() != WSFrameType.DATA) {
             return;
         }
+        if (daemonChannel.value().equals(envelope.getChannel()) && envelope.getSeq() != null && envelope.getSeq() > 0L) {
+            hasSubscribedDaemon.set(true);
+            lastDaemonSeq.accumulateAndGet(envelope.getSeq(), Math::max);
+        }
         if (envelope.isAckRequired() && envelope.getId() != null) {
             enqueueSend(ws, WSEnvelope.builder(WSFrameType.ACK).ackId(envelope.getId()).build());
+        }
+        if (!markInboundSeen(envelope.getId())) {
+            return;
         }
         if (!(envelope.getPayload() instanceof Map<?, ?> map)) {
             return;
@@ -404,7 +513,25 @@ public class LocalAgentDaemon {
             if (target == null) {
                 return;
             }
-            runner.execute(() -> desktopRouter.readHistory(target, this::emitSessionEvent));
+            Integer limit = parseOptionalInt(map.get("limit"));
+            Integer beforeIndex = parseOptionalInt(map.get("beforeIndex"));
+            runner.execute(() -> desktopRouter.readHistory(target, limit, beforeIndex, this::emitSessionEvent));
+            return;
+        }
+        if ("watch_desktop_session".equals(type)) {
+            ChannelName target = extractReplyChannel(map);
+            if (target != null) {
+                String watcherId = map.get("watcherId") == null ? null : String.valueOf(map.get("watcherId"));
+                desktopRouter.watchSession(target, watcherId, this::emitSessionEvent);
+            }
+            return;
+        }
+        if ("unwatch_desktop_session".equals(type)) {
+            ChannelName target = extractReplyChannel(map);
+            if (target != null) {
+                String watcherId = map.get("watcherId") == null ? null : String.valueOf(map.get("watcherId"));
+                desktopRouter.unwatchSession(target, watcherId);
+            }
             return;
         }
         if ("desktop_followup".equals(type)) {
@@ -480,7 +607,7 @@ public class LocalAgentDaemon {
             String sessionCh = map.get("sessionChannel") == null ? null : String.valueOf(map.get("sessionChannel"));
             String runId = map.get("runId") == null ? null : String.valueOf(map.get("runId"));
             String engine = resolveEngine(map, sessionCh);
-            handleControlStop(sessionCh, runId, engine, this::emitSessionEvent);
+            runner.execute(() -> handleControlStop(sessionCh, runId, engine, this::emitSessionEvent));
             return;
         }
         if ("prompt".equals(type)) {
@@ -505,16 +632,60 @@ public class LocalAgentDaemon {
                 runner.execute(() -> desktopRouter.submitFollowUp(target, clientReqId, content, senderUserId, this::emitSessionEvent));
                 return;
             }
+            String requestedCwd = map.get("cwd") == null ? null : String.valueOf(map.get("cwd")).trim();
+            String validatedCwd = null;
+            if (requestedCwd != null && !requestedCwd.isBlank()) {
+                try {
+                    validatedCwd = projectAuthorization.requireAuthorized(requestedCwd);
+                } catch (Exception e) {
+                    emitSessionEvent(target, "err-" + UUID.randomUUID(),
+                            orderedMap("type", "error", "engine", engine, "runId", runId,
+                                    "message", "unauthorized project directory: " + requestedCwd),
+                            Map.of("engine", engine, "runId", runId, "correlationId", correlationId));
+                    return;
+                }
+            }
+            final String finalValidatedCwd = validatedCwd;
             if (adapters.containsKey(engine)) {
                 AgentAdapter adapter = adapters.get(engine);
-                sessionEngines.put(target.value(), engine);
                 String model = map.get("model") == null ? null : String.valueOf(map.get("model")).trim();
+                String reasoningEffort = map.get("reasoningEffort") == null ? null : String.valueOf(map.get("reasoningEffort")).trim();
+                boolean preferDesktopAgy = "antigravity".equals(engine)
+                        && !sessionEngines.containsKey(target.value())
+                        && (resumeThreadId == null || resumeThreadId.isBlank())
+                        && agyDesktopBridge.isSidecarConfigured();
+                if (preferDesktopAgy) {
+                    String projectDir = finalValidatedCwd != null ? finalValidatedCwd
+                            : ProjectAuthorization.canonicalize(workDir.toPath()).toString();
+                    String titleHint = content.length() > 60 ? content.substring(0, 60) : content;
+                    runner.execute(() -> {
+                        var createdOpt = agyDesktopBridge.createNativeConversation(content, model, titleHint);
+                        if (createdOpt.isPresent()) {
+                            var created = createdOpt.get();
+                            desktopRouter.bind(target, SessionSource.ANTIGRAVITY_DESKTOP.wireName(),
+                                    created.conversationId(), projectDir, created.title(), this::emitSessionEvent)
+                                    .ifPresent(this::registerBindingWithControlIfConfigured);
+                            return;
+                        }
+                        // Fallback to managed ACP adapter if Sidecar is unreachable
+                        sessionEngines.put(target.value(), engine);
+                        AgentAdapter.TurnRequest req = new AgentAdapter.TurnRequest(
+                                target, runId, correlationId, content, resumeThreadId, ephemeral, requestedAtMs,
+                                model, reasoningEffort, finalValidatedCwd);
+                        adapter.startTurn(req, this::emitSessionEvent);
+                    });
+                    return;
+                }
+                sessionEngines.put(target.value(), engine);
                 AgentAdapter.TurnRequest req = new AgentAdapter.TurnRequest(
-                        target, runId, correlationId, content, resumeThreadId, ephemeral, requestedAtMs, model);
+                        target, runId, correlationId, content, resumeThreadId, ephemeral, requestedAtMs,
+                        model, reasoningEffort, finalValidatedCwd);
                 runner.execute(() -> adapter.startTurn(req, this::emitSessionEvent));
             } else {
                 sessionEngines.put(target.value(), "shell");
-                shellRunner.execute(() -> streamShellOutput(target, runId, correlationId, requestedAtMs, content));
+                File effectiveDir = (finalValidatedCwd != null && new File(finalValidatedCwd).isDirectory())
+                        ? new File(finalValidatedCwd) : workDir;
+                shellRunner.execute(() -> streamShellOutput(target, runId, correlationId, requestedAtMs, content, effectiveDir));
             }
         }
     }
@@ -544,9 +715,77 @@ public class LocalAgentDaemon {
         for (AgentAdapter adapter : adapters.values()) {
             modelsByEngine.put(adapter.engine(), adapter.listModels());
         }
+        List<Map<String, String>> projects = discoverAuthorizedProjects();
         emitSessionEvent(replyChannel, "models-" + UUID.randomUUID(),
-                orderedMap("type", "models_list", "deviceId", nodeId, "models", modelsByEngine),
+                orderedMap("type", "models_list",
+                        "deviceId", nodeId,
+                        "models", modelsByEngine,
+                        "projects", projects,
+                        "defaultCwd", ProjectAuthorization.canonicalize(workDir.toPath()).toString()),
                 Map.of("kind", "models_list"));
+    }
+
+    List<Map<String, String>> discoverAuthorizedProjects() {
+        Map<String, Map<String, String>> unique = new LinkedHashMap<>();
+        Path defaultCanonical = ProjectAuthorization.canonicalize(workDir.toPath());
+        if (projectAuthorization.isAuthorized(defaultCanonical) && java.nio.file.Files.isDirectory(defaultCanonical)) {
+            unique.put(defaultCanonical.toString(), Map.of(
+                    "path", defaultCanonical.toString(),
+                    "name", defaultCanonical.getFileName() != null ? defaultCanonical.getFileName().toString() : defaultCanonical.toString()));
+        }
+        for (Path root : projectAuthorization.authorizedRoots()) {
+            if (!java.nio.file.Files.isDirectory(root)) {
+                continue;
+            }
+            unique.putIfAbsent(root.toString(), Map.of(
+                    "path", root.toString(),
+                    "name", root.getFileName() != null ? root.getFileName().toString() : root.toString()));
+            try (java.util.stream.Stream<Path> children = java.nio.file.Files.list(root)) {
+                List<Path> dirs = children
+                        .filter(java.nio.file.Files::isDirectory)
+                        .filter(p -> p.getFileName() != null && !p.getFileName().toString().startsWith("."))
+                        .sorted()
+                        .toList();
+                for (Path child : dirs) {
+                    if (unique.size() >= 30) {
+                        break;
+                    }
+                    Path canon = ProjectAuthorization.canonicalize(child);
+                    if (projectAuthorization.isAuthorized(canon) && isLikelyProjectDir(canon)) {
+                        unique.putIfAbsent(canon.toString(), Map.of(
+                                "path", canon.toString(),
+                                "name", canon.getFileName().toString()));
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return List.copyOf(unique.values());
+    }
+
+    private static boolean isLikelyProjectDir(Path dir) {
+        return java.nio.file.Files.exists(dir.resolve(".git"))
+                || java.nio.file.Files.exists(dir.resolve("pom.xml"))
+                || java.nio.file.Files.exists(dir.resolve("package.json"))
+                || java.nio.file.Files.exists(dir.resolve("pyproject.toml"))
+                || java.nio.file.Files.exists(dir.resolve("Cargo.toml"))
+                || java.nio.file.Files.exists(dir.resolve("go.mod"))
+                || java.nio.file.Files.exists(dir.resolve("AGENTS.md"));
+    }
+
+    private static Integer parseOptionalInt(Object val) {
+        if (val == null) {
+            return null;
+        }
+        if (val instanceof Number n) {
+            return n.intValue();
+        }
+        try {
+            String s = String.valueOf(val).trim();
+            return s.isEmpty() ? null : Integer.parseInt(s);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private void emitCapabilities(ChannelName sessionChannel) {
@@ -602,13 +841,14 @@ public class LocalAgentDaemon {
                 Map.of("kind", "approval_resolved", "engine", pending.engine(), "runId", runId, "approvalId", approvalId));
     }
 
-    private void streamShellOutput(ChannelName sessionChannel, String runId, String correlationId, long requestedAtMs, String command) {
+    private void streamShellOutput(ChannelName sessionChannel, String runId, String correlationId, long requestedAtMs, String command, File effectiveDir) {
+        File runDir = (effectiveDir != null && effectiveDir.isDirectory()) ? effectiveDir : workDir;
         emitSessionEvent(sessionChannel, "start-" + runId,
-                orderedMap("type", "start", "engine", "shell", "runId", runId, "command", command, "cwd", workDir.getAbsolutePath()),
+                orderedMap("type", "start", "engine", "shell", "runId", runId, "command", command, "cwd", runDir.getAbsolutePath()),
                 Map.of("engine", "shell", "runId", runId, "correlationId", correlationId, "requestAtMs", requestedAtMs));
         try {
             ProcessBuilder pb = buildShellCommand(command)
-                    .directory(workDir)
+                    .directory(runDir)
                     .redirectErrorStream(true);
             Process proc = pb.start();
             activeProcess.set(proc);
@@ -718,15 +958,38 @@ public class LocalAgentDaemon {
      * When {@code pinnedSocket} is null, resolves the currently active socket so in-flight commands
      * continue streaming across gateway reconnects.
      */
+    static List<String> fragmentText(String text, int maxChunkChars) {
+        if (text == null || text.isEmpty() || maxChunkChars <= 0 || text.length() <= maxChunkChars) {
+            return List.of(text == null ? "" : text);
+        }
+        List<String> parts = new java.util.ArrayList<>();
+        int offset = 0;
+        int len = text.length();
+        while (offset < len) {
+            int end = Math.min(len, offset + maxChunkChars);
+            // Avoid splitting a UTF-16 surrogate pair across WebSocket frames
+            if (end < len && Character.isHighSurrogate(text.charAt(end - 1))) {
+                end--;
+            }
+            parts.add(text.substring(offset, end));
+            offset = end;
+        }
+        return parts;
+    }
+
     private void enqueueSend(WebSocket pinnedSocket, WSEnvelope envelope) {
         String encoded = codec.encode(envelope);
+        List<String> fragments = fragmentText(encoded, MAX_WS_FRAME_CHARS);
         sendExecutor.execute(() -> {
             WebSocket target = pinnedSocket != null ? pinnedSocket : activeSocket.get();
             if (target == null || target.isOutputClosed()) {
                 return;
             }
             try {
-                target.sendText(encoded, true).get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                for (int i = 0; i < fragments.size(); i++) {
+                    boolean last = (i == fragments.size() - 1);
+                    target.sendText(fragments.get(i), last).get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                }
             } catch (Exception e) {
                 System.err.println("[daemon] sendText failed type=" + envelope.getFrameType() + " cause=" + e.getMessage());
             }
@@ -786,11 +1049,15 @@ public class LocalAgentDaemon {
     void handleControlStop(String sessionCh, String runId, String engine, DesktopSessionBridge.DesktopEventSink sink) {
         if (sessionCh != null && !sessionCh.isBlank() && desktopRouter.isBoundSession(sessionCh)) {
             ChannelName target = ChannelName.parse(sessionCh);
+            if (desktopRouter.cancelPendingQueued(target, sink)) {
+                System.out.println("[daemon] cancelled pending queued desktop follow-up session=" + sessionCh);
+                return;
+            }
             sink.emit(target, "derr-stop-" + UUID.randomUUID(),
                     orderedMap("type", "desktop_error",
                             "sessionChannel", target.value(),
                             "code", "stop_not_supported",
-                            "message", "remote stop is not supported for bound native desktop sessions",
+                            "message", "remote stop is not supported for running native desktop sessions (only queued items can be withdrawn)",
                             "preserveDraft", false),
                     Map.of("kind", "desktop_error", "code", "stop_not_supported"));
             return;
@@ -830,6 +1097,38 @@ public class LocalAgentDaemon {
         return ChannelName.parse(String.valueOf(raw).trim());
     }
 
+    boolean markInboundSeen(String messageId) {
+        if (messageId == null || messageId.isBlank()) {
+            return true;
+        }
+        synchronized (seenInboundIds) {
+            if (seenInboundIds.containsKey(messageId)) {
+                return false;
+            }
+            seenInboundIds.put(messageId, Boolean.TRUE);
+            return true;
+        }
+    }
+
+    private static long extractCaughtUpSeq(WSEnvelope envelope) {
+        if (envelope.getPayload() instanceof Map<?, ?> map && map.get("toSeq") != null) {
+            Object raw = map.get("toSeq");
+            if (raw instanceof Number n) {
+                return n.longValue();
+            }
+            try {
+                return Long.parseLong(String.valueOf(raw).trim());
+            } catch (NumberFormatException ignored) {
+                // fall through
+            }
+        }
+        return envelope.getSeq() != null ? envelope.getSeq() : 0L;
+    }
+
+    long lastDaemonSeq() {
+        return lastDaemonSeq.get();
+    }
+
     private void registerBindingWithControlIfConfigured(SessionBinding binding) {
         if (controlBaseUrl == null) {
             return;
@@ -846,19 +1145,30 @@ public class LocalAgentDaemon {
                     "title", binding.displayTitle(),
                     "source", binding.source().wireName(),
                     "nativeId", binding.nativeSessionId());
-            HttpRequest req = HttpRequest.newBuilder(URI.create(controlBaseUrl + "/api/v1/sessions"))
-                    .timeout(Duration.ofSeconds(8))
-                    .header("Content-Type", "application/json")
-                    .header("Authorization", "Bearer " + token)
-                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
-                    .build();
-            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            String json = objectMapper.writeValueAsString(body);
+            HttpResponse<String> resp = sendRegisterBindingRequest(json, token);
+            if (resp.statusCode() == 401 && canRefreshAuthToken()) {
+                String refreshed = refreshTokenForControlOrNull();
+                if (refreshed != null && !refreshed.isBlank()) {
+                    resp = sendRegisterBindingRequest(json, refreshed);
+                }
+            }
             if (resp.statusCode() >= 300) {
                 System.err.println("[daemon] control session registration failed status=" + resp.statusCode());
             }
         } catch (Exception e) {
             System.err.println("[daemon] control session registration error: " + e.getMessage());
         }
+    }
+
+    private HttpResponse<String> sendRegisterBindingRequest(String json, String token) throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(controlBaseUrl + "/api/v1/sessions"))
+                .timeout(Duration.ofSeconds(8))
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + token)
+                .POST(HttpRequest.BodyPublishers.ofString(json))
+                .build();
+        return httpClient.send(req, HttpResponse.BodyHandlers.ofString());
     }
 
     private static Path resolvePathEnv(String key, Path fallback) {

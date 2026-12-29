@@ -27,9 +27,10 @@ public final class CodexDesktopSessionBridge implements DesktopSessionBridge {
     private final long interruptedGraceMs;
     private final long queueDrainGraceMs;
     private final long maxPollDurationMs;
+    private final boolean fullTransparency;
 
     public CodexDesktopSessionBridge(CodexDesktopTransport transport) {
-        this(transport, 1_500L, 15_000L, 10_000L, 180_000L);
+        this(transport, 1_500L, 15_000L, 10_000L, 180_000L, false);
     }
 
     public CodexDesktopSessionBridge(CodexDesktopTransport transport,
@@ -37,11 +38,21 @@ public final class CodexDesktopSessionBridge implements DesktopSessionBridge {
                                      long interruptedGraceMs,
                                      long queueDrainGraceMs,
                                      long maxPollDurationMs) {
+        this(transport, pollIntervalMs, interruptedGraceMs, queueDrainGraceMs, maxPollDurationMs, false);
+    }
+
+    public CodexDesktopSessionBridge(CodexDesktopTransport transport,
+                                     long pollIntervalMs,
+                                     long interruptedGraceMs,
+                                     long queueDrainGraceMs,
+                                     long maxPollDurationMs,
+                                     boolean fullTransparency) {
         this.transport = transport;
         this.pollIntervalMs = Math.max(20L, pollIntervalMs);
         this.interruptedGraceMs = Math.max(100L, interruptedGraceMs);
         this.queueDrainGraceMs = Math.max(100L, queueDrainGraceMs);
         this.maxPollDurationMs = Math.max(500L, maxPollDurationMs);
+        this.fullTransparency = fullTransparency;
     }
 
     @Override
@@ -98,7 +109,7 @@ public final class CodexDesktopSessionBridge implements DesktopSessionBridge {
         JsonNode resp = transport.readThread(binding.nativeSessionId(), true);
         JsonNode threadNode = unwrapThread(resp);
         return DesktopContentSanitizer.sanitizeCodexThread(
-                threadNode, binding.nativeSessionId(), binding.displayTitle());
+                threadNode, binding.nativeSessionId(), binding.displayTitle(), fullTransparency);
     }
 
     @Override
@@ -297,6 +308,21 @@ public final class CodexDesktopSessionBridge implements DesktopSessionBridge {
         } catch (Exception e) {
             return ReconcileOutcome.error(CommandState.UNCERTAIN, command.nativeReceiptId(),
                     "reconcile_error", e.getMessage());
+        }
+    }
+
+    @Override
+    public boolean cancelQueued(SessionBinding binding, CommandRecord command) {
+        if (binding == null || command == null || command.nativeReceiptId() == null || command.nativeReceiptId().isBlank()) {
+            return false;
+        }
+        try {
+            if (!isStillQueued(binding.nativeSessionId(), command.nativeReceiptId(), command.clientRequestId())) {
+                return false;
+            }
+            return transport.queueDelete(binding.nativeSessionId(), command.nativeReceiptId());
+        } catch (Exception e) {
+            return false;
         }
     }
 

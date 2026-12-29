@@ -1,0 +1,115 @@
+# Lightweight personal self-hosted RelayGate deployment (no Kafka, single local-bus Gateway).
+# Designed for a single 2C4G (or even 1C2G) cloud host for daily personal use (~800 MiB RAM steady state).
+# Usage:
+#   cp deploy/.env.example deploy/.env && chmod 600 deploy/.env
+#   docker compose -f deploy/docker-compose.personal.yml up -d --build
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    command:
+      - "--innodb-buffer-pool-size=128M"
+      - "--max-connections=80"
+      - "--character-set-server=utf8mb4"
+      - "--collation-server=utf8mb4_unicode_ci"
+    environment:
+      MYSQL_DATABASE: rg_control
+      MYSQL_USER: relaygate
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD required}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD required}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -P 3306 --protocol=TCP -u relaygate -p$$MYSQL_PASSWORD"]
+      interval: 5s
+      timeout: 5s
+      retries: 25
+
+  control:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.control
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/rg_control?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      SPRING_DATASOURCE_USERNAME: relaygate
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD required}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      RELAYGATE_CONTROL_JWT_SECRET: ${RELAYGATE_JWT_SECRET:?RELAYGATE_JWT_SECRET required}
+      RELAYGATE_CONTROL_INTERNAL_SECRET: ${RELAYGATE_INTERNAL_SECRET:?RELAYGATE_INTERNAL_SECRET required}
+      RELAYGATE_CONTROL_ADMIN_SECRET: ${RELAYGATE_ADMIN_SECRET:?RELAYGATE_ADMIN_SECRET required}
+      RELAYGATE_CONTROL_ACCESS_PASSCODE: ${RELAYGATE_ACCESS_PASSCODE:?RELAYGATE_ACCESS_PASSCODE required}
+      RELAYGATE_CONTROL_TOKEN_TTL_SECONDS: 604800
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/actuator/health | grep -q UP"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gateway
+    restart: unless-stopped
+    stop_grace_period: 20s
+    depends_on:
+      redis:
+        condition: service_healthy
+      control:
+        condition: service_healthy
+    environment:
+      RELAYGATE_INSTANCE_ID: gw-personal-1
+      RELAYGATE_BUS_MODE: local
+      RELAYGATE_RING_BUFFER_STORAGE: redis
+      RELAYGATE_RING_BUFFER_MAX_RECORDS_PER_CHANNEL: 1000
+      RELAYGATE_RING_BUFFER_KEY_TTL_MINUTES: 360
+      RELAYGATE_AUTH_REQUIRED: "true"
+      RELAYGATE_AUTH_JWT_SECRET: ${RELAYGATE_JWT_SECRET:?RELAYGATE_JWT_SECRET required}
+      RELAYGATE_CONTROL_BASE_URL: http://control:8081
+      RELAYGATE_CONTROL_ACL_ENFORCED: "true"
+      RELAYGATE_CONTROL_INTERNAL_SECRET: ${RELAYGATE_INTERNAL_SECRET:?RELAYGATE_INTERNAL_SECRET required}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q UP"]
+      interval: 5s
+      timeout: 3s
+      retries: 25
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      gateway:
+        condition: service_healthy
+      control:
+        condition: service_healthy
+    ports:
+      - "${RELAYGATE_LISTEN_ADDR:-0.0.0.0}:${RELAYGATE_HTTP_PORT:-8080}:80"
+      - "${RELAYGATE_LISTEN_ADDR:-0.0.0.0}:${RELAYGATE_ALT_HTTP_PORT:-80}:80"
+    volumes:
+      - ./nginx.personal.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../web-console:/usr/share/nginx/html:ro
+
+volumes:
+  redis_data:
+  mysql_data:
