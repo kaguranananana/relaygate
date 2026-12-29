@@ -2,9 +2,9 @@
 
 > **面向 AI Agent 与远程设备的双向实时 WebSocket 长连接网关（Java 17 · Netty · Kafka · Redis Lua · MySQL）**
 
-RelayGate 连接手机、Web 控制台与远端 Agent 执行设备。用户可以在电脑发起长任务，目标是在离开电脑后从手机查看进度、接收完成通知，再向原会话发送下一步指令。Codex 与 Antigravity 的桌面原会话已分别完成本机读写验证，手机端完整接续仍在开发计划中。
+RelayGate 连接手机、Web 控制台与远端 Agent 执行设备。用户可以在电脑发起 Codex / Antigravity 长任务，离开电脑后从手机查看脱敏进度、接收去重完成通知，并通过带 `clientRequestId` 幂等对账的原会话续问将下一步指令打回原对话。
 
-网关以 Netty 处理双向长连接，通过可切换的消息总线支持单实例转发与 Kafka 集群路由，使用 Redis 维护路由和近期事件，MySQL 在控制面负责归属与历史归档。详见[产品定位与技术研究方向](docs/PRODUCT.md)和[项目状态](docs/PROJECT_STATUS.md)。
+网关以 Netty 处理双向长连接，通过可切换的消息总线支持单实例转发与 Kafka 两跳精准路由（默认分区级滑动水位批提交），使用 Redis 维护路由和近期事件，MySQL 在控制面负责归属与历史归档。详见[产品定位](docs/PRODUCT.md)、[M5 统一架构与压测报告](docs/BENCHMARK_AND_ARCHITECTURE_REPORT.md)和[项目状态](docs/PROJECT_STATUS.md)。
 
 ## 核心架构特性
 
@@ -16,11 +16,7 @@ RelayGate 连接手机、Web 控制台与远端 Agent 执行设备。用户可�
 
 ## 实验记录与适用范围
 
-[早期三实例实验](docs/BENCHMARK_REPORT.md)覆盖路由对照、并发订退、慢连接补发和停机演练。[跨节点流式实验](docs/AGENT_INFRA_RESULTS.md)进一步拆分了消费等待、位点提交和批量重连耗时。均为本机实验。
-
-- 路由对照中，每个频道只有一个订阅实例。投递阶段的消费量不包含第一跳路由消费和转发写入。并发订退的命中率只描述特定交错下的竞态复现。
-- 慢连接实验验证了单次窗口内重放。早期报告的直接内存数字与本机保留的 `scripts/results/exp3-backpressure.json` 有出入，该文件的 Netty 采样值从 32 MiB 到峰值 36 MiB，无法据此判断长期泄漏。
-- 优雅停机缩短了实例槽位回收时间。客户端中断时长和最终消息缺口需要独立核验。300 路跨节点压测的多轮尾延迟仍有明显波动。
+**最新统一实测报告见 [M5 架构演进、原会话接续与多节点压测报告](docs/BENCHMARK_AND_ARCHITECTURE_REPORT.md)**（涵盖 3 节点 G1GC 集群下 Kafka 滑动水位 vs `spring-async` vs 广播同口径对照、4 窗口可靠指令故障注入、以及 5 分钟混合混沌与 Netty Direct Memory 曲线）。历史早期记录保留于 [BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md) 与 [AGENT_INFRA_RESULTS.md](docs/AGENT_INFRA_RESULTS.md)。所有集群数据均为本机 Docker 3 节点隔离回环实测。
 
 ## 模块结构
 
@@ -73,3 +69,4 @@ RELAYGATE_SERVER=http://<云主机IP>:8080 RELAYGATE_PASSCODE=<你的口令> ./s
 - [x] **M2**：Kafka 三模式两跳精准路由 + TTL 槽位续租与栅栏 + 双 Key Lua 竞态根治 + MySQL 控制面与 3 节点集群
 - [x] **M3**：Prometheus 可观测性 + 4 组自动化压测与故障/竞态对照演练 + 实测报告落盘
 - [x] **M4**：公网云主机部署（Kafka + 双节点 Gateway + Nginx 负载均衡 + 口令鉴权 + 手机 H5 与 Daemon 自愈重连）与真机端到端验收
+- [x] **M5**：Codex & Antigravity 桌面原会话接续 + `clientRequestId` 可靠指令状态机与断线对账 + Kafka 分区级滑动水位批提交与失败回拨自愈 + 3 节点集群同口径压测 / 4 窗口故障注入 / 5 分钟混沌稳态验证（55/55 全绿 + 2 轮独立审查 `No issues found.`）

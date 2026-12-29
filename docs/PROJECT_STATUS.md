@@ -1,10 +1,8 @@
 # RelayGate 项目状态
 
-最后更新：2026-12-29 | 当前分支：`main` | 已提交基准：`M4 完成`
+最后更新：2026-12-29 | 当前分支：`main` | 已完成基准：`M5（原会话接续 + Kafka 滑动水位架构 + 多节点混沌压测）`
 
-**先读[产品定位与技术研究方向](PRODUCT.md)。** 自用按[原会话接续交接](HANDOFF.md)打通手机与电脑；技术研究优先复现 Kafka 跨节点尾延迟波动，继续验证 Netty 反压、Redis 路由一致性和 MySQL 归档恢复。
-
-已在本机实测 Codex 和 Antigravity 桌面原会话的读取与续问，手机端集成尚未开始。[实验记录](DESKTOP_OBSERVATION.md)与[早期三阶段报告](AGENT_INFRA_RESULTS.md)覆盖不同范围，工作区仍有未提交实现。
+**先读[产品定位与技术研究方向](PRODUCT.md)与[M5 统一架构与压测报告](BENCHMARK_AND_ARCHITECTURE_REPORT.md)。** 本次已完成 Codex / Antigravity 桌面原会话接续与可靠指令状态机、Kafka 分区级滑动水位批提交架构（含 G1GC 容器修复与失败回拨自愈）、真实 3 节点集群 4 窗口故障注入 / 三模式压测 / 5 分钟混合混沌验证，并通过 2 轮独立代码审查（终审 `No issues found.`），全模块单测 **55/55** 全绿。
 
 ## 已完成与实测验证
 
