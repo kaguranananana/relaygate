@@ -44,6 +44,7 @@ public class GatewayMetrics {
     private final Counter hop1ConsumedTotal;
     private final Counter watermarkCommitsTotal;
     private final Counter watermarkCommitRecordsTotal;
+    private final Counter watermarkSeekRetriesTotal;
     private final List<PartitionOffsetWatermarkTracker> watermarkTrackers = new CopyOnWriteArrayList<>();
 
     public GatewayMetrics(MeterRegistry registry) {
@@ -155,6 +156,9 @@ public class GatewayMetrics {
                 .register(registry);
         this.watermarkCommitRecordsTotal = Counter.builder("relaygate.kafka.watermark.commit.records")
                 .description("Total Kafka record offsets advanced by watermark commits")
+                .register(registry);
+        this.watermarkSeekRetriesTotal = Counter.builder("relaygate.kafka.watermark.seek_retries")
+                .description("Total Kafka partition seek retries triggered by failed watermark heads")
                 .register(registry);
 
         Gauge.builder("relaygate.kafka.watermark.inflight", watermarkTrackers, list -> {
@@ -325,5 +329,9 @@ public class GatewayMetrics {
 
     public void recordWatermarkCommitDurationNanos(long nanos) {
         watermarkCommitDuration.record(Math.max(0L, nanos), TimeUnit.NANOSECONDS);
+    }
+
+    public void incrementWatermarkSeekRetries() {
+        watermarkSeekRetriesTotal.increment();
     }
 }

@@ -118,6 +118,61 @@ class WatermarkCommitCoordinatorAndConsumersTest {
     }
 
     @Test
+    void failedHeadTriggersCommitPrefixSeekResumeEpochFenceAndAdvancesWithoutDeadlock() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        GatewayMetrics metrics = new GatewayMetrics(registry);
+        // High interval & batch size to prove failed-head recovery forces prefix commit before seek
+        PartitionOffsetWatermarkTracker tracker = new PartitionOffsetWatermarkTracker(60_000, 500, 3, 1);
+        metrics.registerWatermarkTracker(tracker);
+        WatermarkCommitCoordinator coordinator = new WatermarkCommitCoordinator("seek-test", tracker, 100, metrics);
+
+        TopicPartition tp = new TopicPartition("rg.bus", 0);
+        MockConsumer<String, String> consumer = new MockConsumer<>(OffsetResetStrategy.EARLIEST);
+        consumer.assign(List.of(tp));
+        consumer.updateBeginningOffsets(Map.of(tp, 0L));
+
+        // 3 records trigger pause (maxInFlight = 3)
+        long epoch1 = coordinator.registerBatch(List.of(
+                new ConsumerRecord<>("rg.bus", 0, 0L, "k", "v0"),
+                new ConsumerRecord<>("rg.bus", 0, 1L, "k", "v1"),
+                new ConsumerRecord<>("rg.bus", 0, 2L, "k", "v2"))).get(tp);
+        coordinator.afterPollBatch(consumer);
+        assertThat(consumer.paused()).containsExactly(tp);
+        assertThat(tracker.pausedPartitions()).isEqualTo(1);
+
+        // Offset 0 succeeds, offset 1 fails transiently, offset 2 succeeds
+        coordinator.markDone(tp, epoch1, 0L);
+        coordinator.markFailed(tp, epoch1, 1L);
+        coordinator.markDone(tp, epoch1, 2L);
+
+        // Idle cycle must flush prefix (next=1), seek back to 1, resume partition, bump epoch, increment metric
+        coordinator.onIdle(consumer, List.of(tp));
+        assertThat(consumer.committed(Set.of(tp)).get(tp).offset()).isEqualTo(1L);
+        assertThat(consumer.position(tp)).isEqualTo(1L);
+        assertThat(consumer.paused()).isEmpty();
+        assertThat(tracker.pausedPartitions()).isZero();
+        assertThat(tracker.totalInFlight()).isZero();
+        assertThat(registry.counter("relaygate.kafka.watermark.seek_retries").count()).isEqualTo(1.0);
+
+        // Re-poll offset 1 and 2 with new epoch; stale epoch1 completion must be ignored
+        long epoch2 = coordinator.registerBatch(List.of(
+                new ConsumerRecord<>("rg.bus", 0, 1L, "k", "v1"),
+                new ConsumerRecord<>("rg.bus", 0, 2L, "k", "v2"))).get(tp);
+        assertThat(epoch2).isNotEqualTo(epoch1);
+        coordinator.markDone(tp, epoch1, 1L);
+        coordinator.markDone(tp, epoch1, 2L);
+        assertThat(tracker.totalInFlight()).isEqualTo(2L);
+
+        // Completing re-polled records under epoch2 advances watermark cleanly to 3
+        coordinator.markDone(tp, epoch2, 1L);
+        coordinator.markDone(tp, epoch2, 2L);
+        assertThat(tracker.totalInFlight()).isZero();
+        // Force commit check via revoke
+        coordinator.onPartitionsRevokedBeforeCommit(consumer, List.of(tp));
+        assertThat(consumer.committed(Set.of(tp)).get(tp).offset()).isEqualTo(3L);
+    }
+
+    @Test
     void commitFailureDoesNotAdvanceCommittedOffsetAndRetriesNextCycle() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         GatewayMetrics metrics = new GatewayMetrics(registry);
