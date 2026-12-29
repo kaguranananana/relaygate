@@ -51,7 +51,15 @@ public class ControlAuthController {
     public record RegisterDeviceRequest(String deviceId, String ownerUserId, String name) {
     }
 
-    public record RegisterSessionRequest(String sessionId, String deviceId, String ownerUserId, String title) {
+    public record RegisterSessionRequest(String sessionId,
+                                         String deviceId,
+                                         String ownerUserId,
+                                         String title,
+                                         String source,
+                                         String nativeId) {
+        public RegisterSessionRequest(String sessionId, String deviceId, String ownerUserId, String title) {
+            this(sessionId, deviceId, ownerUserId, title, null, null);
+        }
     }
 
     @PostMapping("/api/v1/auth/token")
@@ -118,17 +126,26 @@ public class ControlAuthController {
 
         ChannelName sessionChannel = ChannelName.of(ChannelNamespace.SESSION, req.sessionId());
         String title = (req.title() == null || req.title().isBlank()) ? req.sessionId() : req.title();
+        String source = (req.source() == null || req.source().isBlank()) ? null : req.source().trim();
+        String nativeId = (req.nativeId() == null || req.nativeId().isBlank()) ? null : req.nativeId().trim();
         boolean saved = repository.upsertSessionForOwner(new ControlRepository.SessionRecord(
-                req.sessionId(), req.deviceId(), ownerUserId, title, System.currentTimeMillis()));
+                req.sessionId(), req.deviceId(), ownerUserId, title, System.currentTimeMillis(), source, nativeId));
         if (!saved) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "session already owned by another user");
         }
         aclService.warmAllowCache(ownerUserId, sessionChannel);
-        return ResponseEntity.ok(Map.of(
-                "sessionId", req.sessionId(),
-                "deviceId", req.deviceId(),
-                "ownerUserId", ownerUserId,
-                "channel", sessionChannel.value()));
+        Map<String, Object> resp = new java.util.LinkedHashMap<>();
+        resp.put("sessionId", req.sessionId());
+        resp.put("deviceId", req.deviceId());
+        resp.put("ownerUserId", ownerUserId);
+        resp.put("channel", sessionChannel.value());
+        if (source != null) {
+            resp.put("source", source);
+        }
+        if (nativeId != null) {
+            resp.put("nativeId", nativeId);
+        }
+        return ResponseEntity.ok(resp);
     }
 
     @GetMapping("/api/v1/sessions")

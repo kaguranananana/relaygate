@@ -62,10 +62,32 @@ class ControlPlaneIntegrationTest {
                 authed(aliceToken, Map.of("sessionId", "s-100", "deviceId", "mac-01", "ownerUserId", "alice", "title", "Refactor")), Map.class);
         assertThat(sesResp.getStatusCode()).isEqualTo(HttpStatus.OK);
 
+        // Register desktop session metadata (optional nullable fields source / nativeId)
+        ResponseEntity<Map> desktopSesResp = rest.exchange("/api/v1/sessions", HttpMethod.POST,
+                authed(aliceToken, Map.of(
+                        "sessionId", "codex-abc123",
+                        "deviceId", "mac-01",
+                        "ownerUserId", "alice",
+                        "title", "Desktop Codex Thread",
+                        "source", "codex_desktop",
+                        "nativeId", "th-native-99")), Map.class);
+        assertThat(desktopSesResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(desktopSesResp.getBody().get("source")).isEqualTo("codex_desktop");
+        assertThat(desktopSesResp.getBody().get("nativeId")).isEqualTo("th-native-99");
+
         List<Map<String, Object>> aliceSessions = rest.exchange("/api/v1/sessions?deviceId=mac-01",
                 HttpMethod.GET, authed(aliceToken, null), List.class).getBody();
-        assertThat(aliceSessions).hasSize(1);
-        assertThat(aliceSessions.get(0).get("sessionId")).isEqualTo("s-100");
+        assertThat(aliceSessions).hasSize(2);
+        assertThat(aliceSessions).anySatisfy(s -> {
+            assertThat(s.get("sessionId")).isEqualTo("s-100");
+            assertThat(s.get("source")).isNull();
+            assertThat(s.get("nativeId")).isNull();
+        });
+        assertThat(aliceSessions).anySatisfy(s -> {
+            assertThat(s.get("sessionId")).isEqualTo("codex-abc123");
+            assertThat(s.get("source")).isEqualTo("codex_desktop");
+            assertThat(s.get("nativeId")).isEqualTo("th-native-99");
+        });
 
         List<Map<String, Object>> bobSessions = rest.exchange("/api/v1/sessions",
                 HttpMethod.GET, authed(bobToken, null), List.class).getBody();

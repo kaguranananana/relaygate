@@ -297,6 +297,121 @@
     .badge.running { background: rgba(56, 189, 248, 0.16); color: var(--accent); }
     .badge.ok { background: rgba(34, 197, 94, 0.16); color: #86efac; }
     .badge.fail { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
+    .badge.warn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+    .badge.queued { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
+    .src-badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 6px;
+      font-size: 10px;
+      font-weight: 700;
+      margin-left: 6px;
+      vertical-align: middle;
+      background: rgba(148, 163, 184, 0.16);
+      color: var(--muted);
+    }
+    .src-badge.codex_desktop { background: rgba(56, 189, 248, 0.18); color: var(--accent); }
+    .src-badge.antigravity_desktop { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+    .src-badge.managed { background: rgba(168, 85, 247, 0.16); color: #d8b4fe; }
+    .reconcile-btn {
+      padding: 2px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(245, 158, 11, 0.5);
+      background: rgba(245, 158, 11, 0.14);
+      color: #fcd34d;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .engine-lock {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      background: var(--accent-dim);
+      color: var(--accent);
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(4, 8, 16, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 100%;
+      max-width: 440px;
+      max-height: 80dvh;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 15px;
+      font-weight: 700;
+    }
+    .discover-list {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 90px;
+    }
+    .discover-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+    .discover-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+    .toast-banner {
+      position: fixed;
+      top: calc(12px + var(--safe-top));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 70;
+      max-width: min(92vw, 420px);
+      background: #0f2538;
+      border: 1px solid var(--ok);
+      color: var(--text);
+      padding: 10px 14px;
+      border-radius: 12px;
+      font-size: 13px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+      display: none;
+      align-items: center;
+      gap: 10px;
+    }
+    .toast-banner.show { display: flex; }
+    .history-turn {
+      align-self: stretch;
+      background: rgba(17, 25, 43, 0.72);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .history-role { font-size: 11px; font-weight: 700; color: var(--muted); font-family: var(--mono); }
+    .history-text { white-space: pre-wrap; word-break: break-word; font-size: 13.5px; line-height: 1.48; }
     .copy-btn {
       padding: 2px 7px;
       border-radius: 6px;
@@ -616,7 +731,10 @@
     <div class="drawer-sec grow">
       <div class="sec-head">
         <span>会话</span>
-        <button class="btn-ghost" id="addSessionBtn" style="padding:3px 8px;font-size:12px">+ 新建</button>
+        <div style="display:flex;gap:5px">
+          <button class="btn-ghost" id="discoverBtn" style="padding:3px 8px;font-size:12px">发现桌面</button>
+          <button class="btn-ghost" id="addSessionBtn" style="padding:3px 8px;font-size:12px">+ 新建</button>
+        </div>
       </div>
       <div id="sessionList" style="display:flex;flex-direction:column;gap:6px"></div>
     </div>
@@ -625,6 +743,27 @@
       <button class="btn-ghost" id="logoutBtn" style="color:#fca5a5">退出</button>
     </div>
   </aside>
+
+  <div class="toast-banner" id="toastBanner">
+    <span id="toastText"></span>
+    <button class="btn-ghost" id="toastCloseBtn" style="padding:2px 7px;font-size:11px">知道了</button>
+  </div>
+
+  <div class="modal-backdrop" id="discoverModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>发现桌面原会话</span>
+        <button class="btn-ghost" id="discoverCloseBtn" style="padding:4px 9px">关闭</button>
+      </div>
+      <div id="discoverList" class="discover-list">
+        <div class="empty-state" style="padding:16px">点击刷新获取授权项目下的原生会话</div>
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button class="btn-ghost" id="notifyPermBtn">开启通知</button>
+        <button class="btn-primary" id="discoverRefreshBtn" style="width:auto;padding:8px 16px">刷新发现</button>
+      </div>
+    </div>
+  </div>
 
   <div id="app">
     <header>
@@ -652,6 +791,7 @@
           <button class="engine-pill" data-engine="codex">Codex</button>
           <button class="engine-pill" data-engine="antigravity">Antigravity</button>
         </div>
+        <span class="engine-lock" id="engineLockBadge" style="display:none"></span>
         <button class="steer-btn" id="steerBtn" style="display:none">追加指令</button>
       </div>
       <div class="chips" id="quickChips">
@@ -669,6 +809,8 @@
 
   <script>
     const STORAGE_KEY = 'relaygate_console_v1';
+    const DRAFTS_STORAGE_KEY = 'relaygate_pending_drafts_v1';
+    const NOTIFIED_STORAGE_KEY = 'relaygate_notified_turns_v1';
     const isHttpOrigin = location.protocol === 'http:' || location.protocol === 'https:';
     const defaultApiBase = isHttpOrigin ? location.origin : 'http://localhost:8081';
     const defaultWsUrl = isHttpOrigin
@@ -693,11 +835,15 @@
       activeRunEngine: '',
       seenIds: new Set(),
       runs: new Map(),
+      commands: new Map(),
       approvals: new Map(),
+      pendingDrafts: {},
+      notifiedTurnKeys: new Set(),
       activeRunCount: 0,
       ws: null,
       pingTimer: null,
       reconnectTimer: null,
+      toastTimer: null,
       reconnectAttempt: 0,
     };
 
@@ -713,18 +859,119 @@
     function loadSaved() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
-        if (!raw) return;
-        const saved = JSON.parse(raw);
-        if (saved.userId) state.userId = saved.userId;
-        if (saved.passcode) state.passcode = saved.passcode;
-        if (saved.token) state.token = saved.token;
-        if (saved.deviceId) state.deviceId = saved.deviceId;
-        if (saved.sessionId) state.sessionId = saved.sessionId;
-        if (!isHttpOrigin) {
-          if (saved.apiBase) state.apiBase = saved.apiBase;
-          if (saved.wsUrl) state.wsUrl = saved.wsUrl;
+        if (raw) {
+          const saved = JSON.parse(raw);
+          if (saved.userId) state.userId = saved.userId;
+          if (saved.passcode) state.passcode = saved.passcode;
+          if (saved.token) state.token = saved.token;
+          if (saved.deviceId) state.deviceId = saved.deviceId;
+          if (saved.sessionId) state.sessionId = saved.sessionId;
+          if (!isHttpOrigin) {
+            if (saved.apiBase) state.apiBase = saved.apiBase;
+            if (saved.wsUrl) state.wsUrl = saved.wsUrl;
+          }
+        }
+        const draftsRaw = localStorage.getItem(DRAFTS_STORAGE_KEY);
+        if (draftsRaw) state.pendingDrafts = JSON.parse(draftsRaw) || {};
+        const notifiedRaw = localStorage.getItem(NOTIFIED_STORAGE_KEY);
+        if (notifiedRaw) {
+          const arr = JSON.parse(notifiedRaw);
+          if (Array.isArray(arr)) state.notifiedTurnKeys = new Set(arr);
         }
       } catch {}
+    }
+
+    function persistDrafts() {
+      try { localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(state.pendingDrafts)); } catch {}
+    }
+
+    function persistNotified() {
+      try {
+        const arr = Array.from(state.notifiedTurnKeys).slice(-200);
+        localStorage.setItem(NOTIFIED_STORAGE_KEY, JSON.stringify(arr));
+      } catch {}
+    }
+
+    function getCurrentSession() {
+      return state.sessions.find((s) => s.sessionId === state.sessionId) || null;
+    }
+
+    function isDesktopSource(source) {
+      return source === 'codex_desktop' || source === 'antigravity_desktop';
+    }
+
+    function sourceBadgeLabel(source) {
+      if (source === 'codex_desktop') return { cls: 'codex_desktop', text: 'Codex 原会话' };
+      if (source === 'antigravity_desktop') return { cls: 'antigravity_desktop', text: 'Antigravity 原会话' };
+      if (source === 'codex' || source === 'antigravity' || source === 'managed') return { cls: 'managed', text: '受管' };
+      return { cls: '', text: 'Shell' };
+    }
+
+    function commandStateDisplay(cmdState) {
+      switch (String(cmdState || '').toUpperCase()) {
+        case 'RECEIVED': return { cls: 'running', text: '已收到' };
+        case 'QUEUED': return { cls: 'queued', text: '已排队' };
+        case 'RUNNING': return { cls: 'running', text: '执行中' };
+        case 'COMPLETED': return { cls: 'ok', text: '已完成' };
+        case 'FAILED': return { cls: 'fail', text: '失败' };
+        case 'UNCERTAIN': return { cls: 'warn', text: '待确认' };
+        default: return { cls: 'running', text: String(cmdState || '未知') };
+      }
+    }
+
+    function genClientRequestId() {
+      return 'req-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    }
+
+    function showToast(text) {
+      const banner = $('toastBanner');
+      $('toastText').textContent = text;
+      banner.classList.add('show');
+      if (state.toastTimer) clearTimeout(state.toastTimer);
+      state.toastTimer = setTimeout(() => banner.classList.remove('show'), 6500);
+    }
+
+    function notifyTurnCompletedOnce(payload) {
+      const dedupKey = payload.dedupKey || `${payload.relaygateSessionId || state.sessionId}::${payload.turnId || payload.clientRequestId}`;
+      if (!dedupKey || state.notifiedTurnKeys.has(dedupKey)) return;
+      state.notifiedTurnKeys.add(dedupKey);
+      persistNotified();
+      const label = payload.status === 'failed' ? '本轮执行失败' : '本轮已完成';
+      const summary = payload.summary ? `：${String(payload.summary).slice(0, 72)}` : '';
+      showToast(`${label}${summary}`);
+      if ('Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification(`RelayGate · ${label}`, {
+            body: payload.summary ? String(payload.summary).slice(0, 120) : (payload.relaygateSessionId || state.sessionId),
+            tag: dedupKey,
+          });
+        } catch {}
+      }
+    }
+
+    function syncEngineLockUI() {
+      const ses = getCurrentSession();
+      const isDesktop = Boolean(ses && isDesktopSource(ses.source));
+      const pills = $('enginePills');
+      const lockBadge = $('engineLockBadge');
+      const chips = $('quickChips');
+      if (isDesktop) {
+        const info = sourceBadgeLabel(ses.source);
+        pills.style.display = 'none';
+        lockBadge.style.display = 'inline-block';
+        lockBadge.textContent = `已锁定 · ${info.text}`;
+        chips.style.display = 'none';
+        promptEl.placeholder = `续问${info.text}...`;
+        const draft = state.pendingDrafts[ses.sessionId];
+        if (draft && !promptEl.value) {
+          promptEl.value = draft.text || '';
+        }
+      } else {
+        pills.style.display = 'flex';
+        lockBadge.style.display = 'none';
+        chips.style.display = 'flex';
+        promptEl.placeholder = state.engine === 'shell' ? '发送 Shell 命令...' : '发送指令给 Agent...';
+      }
     }
 
     function persist() {
@@ -764,6 +1011,7 @@
       feed.innerHTML = '';
       state.seenIds.clear();
       state.runs.clear();
+      state.commands.clear();
       state.approvals.clear();
       state.activeRunId = '';
       state.activeRunEngine = '';
@@ -927,6 +1175,269 @@
       }));
     }
 
+    function renderCommandStatusCard(payload) {
+      ensureNonEmpty();
+      const reqId = payload.clientRequestId;
+      if (!reqId) return;
+      const disp = commandStateDisplay(payload.state);
+      let entry = state.commands.get(reqId);
+      if (!entry) {
+        const card = document.createElement('div');
+        card.className = 'run-card';
+        const head = document.createElement('div');
+        head.className = 'run-head';
+        const cmdEl = document.createElement('span');
+        cmdEl.className = 'run-cmd';
+        cmdEl.textContent = reqId;
+        const actions = document.createElement('div');
+        actions.className = 'run-actions';
+        const badge = document.createElement('span');
+        badge.className = 'badge ' + disp.cls;
+        badge.textContent = disp.text;
+        const recBtn = document.createElement('button');
+        recBtn.className = 'reconcile-btn';
+        recBtn.textContent = '对账';
+        recBtn.onclick = () => sendReconcile(reqId);
+        actions.append(badge, recBtn);
+        head.append(cmdEl, actions);
+        const toolRow = document.createElement('div');
+        toolRow.className = 'tool-row';
+        const pre = document.createElement('pre');
+        pre.className = 'run-out';
+        card.append(head, toolRow, pre);
+        feed.appendChild(card);
+        entry = { card, cmdEl, badge, recBtn, toolRow, pre };
+        state.commands.set(reqId, entry);
+      }
+      entry.badge.className = 'badge ' + disp.cls;
+      entry.badge.textContent = disp.text + (payload.duplicate ? '(已防重)' : '');
+      const needsReconcile = ['RECEIVED', 'QUEUED', 'RUNNING', 'UNCERTAIN'].includes(String(payload.state || '').toUpperCase());
+      entry.recBtn.style.display = needsReconcile ? 'inline-block' : 'none';
+      const metaParts = [reqId];
+      if (payload.nativeReceiptId) metaParts.push(`回执=${String(payload.nativeReceiptId).slice(0, 12)}`);
+      if (payload.nativeTurnId) metaParts.push(`回合=${String(payload.nativeTurnId).slice(0, 12)}`);
+      entry.cmdEl.textContent = metaParts.join(' · ');
+
+      entry.toolRow.innerHTML = '';
+      if (Array.isArray(payload.toolCategories)) {
+        for (const cat of payload.toolCategories) {
+          const chip = document.createElement('span');
+          chip.className = 'tool-chip done';
+          chip.textContent = cat;
+          entry.toolRow.appendChild(chip);
+        }
+      }
+
+      if (payload.assistantText) {
+        entry.pre.textContent = payload.assistantText;
+      } else if (payload.errorCode || payload.errorMessage) {
+        entry.pre.textContent = `[${payload.errorCode || 'error'}] ${payload.errorMessage || ''}`;
+      } else if (!entry.pre.textContent) {
+        entry.pre.textContent = disp.text + '...';
+      }
+
+      // Clear persisted draft once native session has confirmed receipt (QUEUED/RUNNING/COMPLETED)
+      const upperState = String(payload.state || '').toUpperCase();
+      const sesDraft = state.pendingDrafts[state.sessionId];
+      if (sesDraft && sesDraft.clientRequestId === reqId && ['QUEUED', 'RUNNING', 'COMPLETED'].includes(upperState)) {
+        if (promptEl.value.trim() === sesDraft.text) {
+          promptEl.value = '';
+          promptEl.style.height = 'auto';
+        }
+        delete state.pendingDrafts[state.sessionId];
+        persistDrafts();
+      }
+      scrollBottom();
+    }
+
+    function renderDesktopHistory(payload) {
+      if (!Array.isArray(payload.turns) || !payload.turns.length) return;
+      ensureNonEmpty();
+      const existingHist = feed.querySelector('[data-desktop-history="1"]');
+      if (existingHist) existingHist.remove();
+      const wrap = document.createElement('div');
+      wrap.dataset.desktopHistory = '1';
+      wrap.style.display = 'flex';
+      wrap.style.flexDirection = 'column';
+      wrap.style.gap = '8px';
+      const header = document.createElement('div');
+      header.className = 'sys-pill';
+      const info = sourceBadgeLabel(payload.source);
+      header.textContent = `${info.text} 历史 (${payload.turns.length} 轮 · 已脱敏)`;
+      wrap.appendChild(header);
+      for (const turn of payload.turns) {
+        const card = document.createElement('div');
+        card.className = 'history-turn';
+        const roleRow = document.createElement('div');
+        roleRow.style.display = 'flex';
+        roleRow.style.justifyContent = 'space-between';
+        roleRow.style.alignItems = 'center';
+        const title = document.createElement('span');
+        title.className = 'history-role';
+        title.textContent = `${turn.turnId || 'turn'} · ${turn.status || ''}`;
+        roleRow.appendChild(title);
+        card.appendChild(roleRow);
+        if (Array.isArray(turn.toolCategories) && turn.toolCategories.length) {
+          const tRow = document.createElement('div');
+          tRow.className = 'tool-row';
+          tRow.style.padding = '2px 0';
+          tRow.style.borderBottom = 'none';
+          tRow.style.background = 'transparent';
+          for (const cat of turn.toolCategories) {
+            const chip = document.createElement('span');
+            chip.className = 'tool-chip done';
+            chip.textContent = cat;
+            tRow.appendChild(chip);
+          }
+          card.appendChild(tRow);
+        }
+        for (const msg of (turn.messages || [])) {
+          const mEl = document.createElement('div');
+          mEl.className = 'history-text';
+          mEl.style.color = msg.role === 'user' ? 'var(--accent)' : (msg.role === 'system' ? '#fcd34d' : 'var(--text)');
+          mEl.textContent = `${msg.role === 'user' ? '你' : (msg.role === 'system' ? '外部消息' : '助手')}: ${msg.text || ''}`;
+          card.appendChild(mEl);
+        }
+        wrap.appendChild(card);
+      }
+      feed.prepend(wrap);
+    }
+
+    function renderDiscoveredSessions(payload) {
+      const listEl = $('discoverList');
+      listEl.innerHTML = '';
+      const items = Array.isArray(payload.sessions) ? payload.sessions : [];
+      if (Array.isArray(payload.errors) && payload.errors.length) {
+        for (const err of payload.errors) {
+          const errEl = document.createElement('div');
+          errEl.className = 'auth-err show';
+          errEl.textContent = `${err.source}: ${err.code} (${err.message})`;
+          listEl.appendChild(errEl);
+        }
+      }
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-state';
+        empty.style.padding = '16px';
+        empty.textContent = '授权项目下未发现原生桌面会话';
+        listEl.appendChild(empty);
+        return;
+      }
+      for (const s of items) {
+        const row = document.createElement('div');
+        row.className = 'discover-item';
+        const meta = document.createElement('div');
+        meta.className = 'discover-meta';
+        const titleLine = document.createElement('div');
+        titleLine.className = 'item-title';
+        titleLine.textContent = s.displayTitle || s.nativeSessionId;
+        const badge = document.createElement('span');
+        const info = sourceBadgeLabel(s.source);
+        badge.className = 'src-badge ' + info.cls;
+        badge.textContent = info.text;
+        titleLine.appendChild(badge);
+        const sub = document.createElement('div');
+        sub.className = 'item-sub';
+        const projBase = String(s.projectRoot || '').split('/').pop() || s.projectRoot;
+        sub.textContent = `${projBase} · ${String(s.nativeSessionId || '').slice(0, 14)}`;
+        meta.append(titleLine, sub);
+
+        const btn = document.createElement('button');
+        btn.className = s.alreadyBound ? 'btn-ghost' : 'btn-primary';
+        btn.style.width = 'auto';
+        btn.style.padding = '7px 12px';
+        btn.style.fontSize = '12.5px';
+        btn.textContent = s.alreadyBound ? '进入' : '绑定';
+        btn.onclick = async () => {
+          if (s.alreadyBound && s.relaygateSessionId) {
+            $('discoverModal').classList.remove('open');
+            await refreshSessionsAndSelect(s.relaygateSessionId);
+          } else {
+            sendBindDesktop(s);
+          }
+        };
+        row.append(meta, btn);
+        listEl.appendChild(row);
+      }
+    }
+
+    async function refreshSessionsAndSelect(targetSessionId) {
+      state.sessions = await apiFetch('/api/v1/sessions');
+      renderDrawer();
+      if (targetSessionId) {
+        await selectSession(targetSessionId, false);
+      }
+    }
+
+    function sendDiscoverDesktop() {
+      if (!state.ws || state.ws.readyState !== 1 || !state.deviceId) {
+        $('discoverList').innerHTML = '<div class="auth-err show">请先连接网关后再发现桌面会话</div>';
+        return;
+      }
+      $('discoverList').innerHTML = '<div class="empty-state" style="padding:16px">正在查询授权项目会话...</div>';
+      state.ws.send(JSON.stringify({
+        frameType: 'data',
+        id: 'disc-' + Date.now(),
+        channel: `daemon:${state.deviceId}`,
+        ackRequired: true,
+        payload: {
+          type: 'discover_desktop_sessions',
+          replyChannel: `session:${state.sessionId}`,
+        },
+      }));
+    }
+
+    function sendBindDesktop(item) {
+      if (!state.ws || state.ws.readyState !== 1 || !state.deviceId) return;
+      state.ws.send(JSON.stringify({
+        frameType: 'data',
+        id: 'bind-' + Date.now(),
+        channel: `daemon:${state.deviceId}`,
+        ackRequired: true,
+        payload: {
+          type: 'bind_desktop_session',
+          replyChannel: `session:${state.sessionId}`,
+          source: item.source,
+          nativeSessionId: item.nativeSessionId,
+          projectRoot: item.projectRoot,
+          displayTitle: item.displayTitle,
+        },
+      }));
+    }
+
+    function sendDesktopHistoryRequest() {
+      const ses = getCurrentSession();
+      if (!ses || !isDesktopSource(ses.source) || !state.ws || state.ws.readyState !== 1) return;
+      state.ws.send(JSON.stringify({
+        frameType: 'data',
+        id: 'hist-' + Date.now(),
+        channel: `daemon:${state.deviceId}`,
+        ackRequired: true,
+        payload: {
+          type: 'desktop_history',
+          sessionChannel: `session:${ses.sessionId}`,
+        },
+      }));
+    }
+
+    function sendReconcile(clientRequestId) {
+      if (!state.ws || state.ws.readyState !== 1 || !state.deviceId) {
+        appendSys('离线状态无法对账');
+        return;
+      }
+      state.ws.send(JSON.stringify({
+        frameType: 'data',
+        id: 'rec-' + Date.now(),
+        channel: `daemon:${state.deviceId}`,
+        ackRequired: true,
+        payload: {
+          type: 'reconcile_command',
+          sessionChannel: `session:${state.sessionId}`,
+          clientRequestId: clientRequestId || undefined,
+        },
+      }));
+    }
+
     function renderEvent(id, seq, payload, isCold = false, meta = null) {
       if (id && state.seenIds.has(id)) return;
       if (id) state.seenIds.add(id);
@@ -936,6 +1447,50 @@
         const type = payload.type;
         const runId = payload.runId || 'stream';
         const engine = payload.engine || meta?.engine || 'shell';
+        if (type === 'desktop_sessions') {
+          if (!isCold) renderDiscoveredSessions(payload);
+          return;
+        }
+        if (type === 'binding_created' && payload.binding) {
+          if (!isCold) {
+            const b = payload.binding;
+            $('discoverModal').classList.remove('open');
+            appendSys(`已绑定 ${b.displayTitle || b.nativeSessionId}`);
+            apiFetch('/api/v1/sessions', {
+              method: 'POST',
+              body: JSON.stringify({
+                sessionId: b.relaygateSessionId,
+                deviceId: state.deviceId,
+                title: b.displayTitle || b.nativeSessionId,
+                source: b.source,
+                nativeId: b.nativeSessionId,
+              }),
+            }).catch(() => {}).finally(() => refreshSessionsAndSelect(b.relaygateSessionId));
+          }
+          return;
+        }
+        if (type === 'desktop_history') {
+          renderDesktopHistory(payload);
+          return;
+        }
+        if (type === 'command_status') {
+          renderCommandStatusCard(payload);
+          return;
+        }
+        if (type === 'turn_completed') {
+          if (!isCold) notifyTurnCompletedOnce(payload);
+          return;
+        }
+        if (type === 'desktop_error') {
+          appendSys(`[${payload.code || 'desktop_error'}] ${payload.message || ''}${payload.preserveDraft ? '（草稿已保留）' : ''}`);
+          if (payload.preserveDraft && payload.clientRequestId) {
+            const draft = state.pendingDrafts[state.sessionId];
+            if (draft && draft.text && !promptEl.value) {
+              promptEl.value = draft.text;
+            }
+          }
+          return;
+        }
         if (type === 'start') {
           if (isCold && payload.command) appendUserBubble(payload.command);
           const entry = getOrCreateRunCard(runId, payload.command || '');
@@ -1117,8 +1672,14 @@
         const btn = document.createElement('button');
         btn.className = 'item-btn' + (ses.sessionId === state.sessionId ? ' active' : '');
         btn.innerHTML = `<span class="item-title"></span><span class="item-sub"></span>`;
-        btn.querySelector('.item-title').textContent = ses.title || ses.sessionId;
-        btn.querySelector('.item-sub').textContent = `${ses.deviceId} · ${ses.sessionId}`;
+        const titleEl = btn.querySelector('.item-title');
+        titleEl.textContent = ses.title || ses.sessionId;
+        const info = sourceBadgeLabel(ses.source);
+        const badge = document.createElement('span');
+        badge.className = 'src-badge ' + info.cls;
+        badge.textContent = info.text;
+        titleEl.appendChild(badge);
+        btn.querySelector('.item-sub').textContent = `${ses.deviceId} · ${ses.nativeId ? String(ses.nativeId).slice(0, 12) : ses.sessionId}`;
         btn.onclick = async () => {
           openDrawer(false);
           await selectSession(ses.sessionId, false);
@@ -1128,6 +1689,7 @@
       const activeSes = state.sessions.find((s) => s.sessionId === state.sessionId);
       $('sessionTitle').textContent = activeSes ? (activeSes.title || activeSes.sessionId) : state.sessionId;
       $('deviceLabel').textContent = state.deviceId || '--';
+      syncEngineLockUI();
     }
 
     async function createSession(title, deviceId, autoSelect = true) {
@@ -1203,6 +1765,11 @@
         channel: `session:${state.sessionId}`,
         lastSeq: state.lastSeq,
       }));
+      const ses = getCurrentSession();
+      if (ses && isDesktopSource(ses.source)) {
+        sendDesktopHistoryRequest();
+        sendReconcile(null);
+      }
     }
 
     function buildWsConnectUrl() {
@@ -1320,6 +1887,39 @@
     function sendPrompt(customText) {
       const text = (customText ?? promptEl.value).trim();
       if (!text) return;
+      const ses = getCurrentSession();
+      const isDesktop = Boolean(ses && isDesktopSource(ses.source));
+
+      if (isDesktop) {
+        let draft = state.pendingDrafts[ses.sessionId];
+        if (!draft || draft.text !== text) {
+          draft = { clientRequestId: genClientRequestId(), text };
+          state.pendingDrafts[ses.sessionId] = draft;
+          persistDrafts();
+        }
+        if (!state.ws || state.ws.readyState !== 1) {
+          appendSys('当前离线，草稿已保留（clientRequestId=' + draft.clientRequestId + '）');
+          connectWs();
+          return;
+        }
+        state.ws.send(JSON.stringify({
+          frameType: 'data',
+          id: 'ui-' + draft.clientRequestId,
+          channel: `daemon:${state.deviceId}`,
+          ackRequired: true,
+          meta: { correlationId: draft.clientRequestId, requestAtMs: Date.now() },
+          payload: {
+            type: 'desktop_followup',
+            sessionChannel: `session:${ses.sessionId}`,
+            clientRequestId: draft.clientRequestId,
+            content: text,
+            senderUserId: state.userId,
+          },
+        }));
+        appendUserBubble(`[${sourceBadgeLabel(ses.source).text}] ${text}`);
+        return;
+      }
+
       if (!state.ws || state.ws.readyState !== 1) {
         appendSys('当前离线，正在尝试重连...');
         connectWs();
@@ -1481,6 +2081,23 @@
       } catch (e) {
         appendSys('新建会话失败: ' + e.message);
       }
+    };
+
+    $('discoverBtn').onclick = () => {
+      openDrawer(false);
+      $('discoverModal').classList.add('open');
+      sendDiscoverDesktop();
+    };
+    $('discoverCloseBtn').onclick = () => $('discoverModal').classList.remove('open');
+    $('discoverRefreshBtn').onclick = sendDiscoverDesktop;
+    $('toastCloseBtn').onclick = () => $('toastBanner').classList.remove('show');
+    $('notifyPermBtn').onclick = async () => {
+      if (!('Notification' in window)) {
+        showToast('当前浏览器不支持系统通知');
+        return;
+      }
+      const res = await Notification.requestPermission();
+      showToast(res === 'granted' ? '已开启完成通知' : '通知权限未授予');
     };
 
     $('quickChips').onclick = (e) => {
