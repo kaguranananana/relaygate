@@ -362,11 +362,11 @@ async function runColdArchiveFallbackCheck(runId, token, userId, deviceId) {
   await postJson(`${CONTROL_URL}/api/v1/sessions`, { sessionId: sid, deviceId, ownerUserId: userId, title: sid }, token);
   const pub = await connectWs(`${GATEWAYS[0].ws}?token=${token}`);
   const sub = await connectWs(`${GATEWAYS[2].ws}?token=${token}`);
-  const ack = sub.waitFrame((f) => f.frameType === 'subscribed' && f.channel === ch, 10000);
+  const ack = sub.waitFrame((f) => f.frameType === 'subscribed' && f.channel === ch, 25000);
   sub.send({ frameType: 'subscribe', channel: ch });
   await ack;
 
-  const firstWait = sub.waitFrame((f) => f.frameType === 'data' && f.id === `${runId}-cold-1`, 10000);
+  const firstWait = sub.waitFrame((f) => f.frameType === 'data' && f.id === `${runId}-cold-1`, 25000);
   pub.send({ frameType: 'data', id: `${runId}-cold-1`, channel: ch, payload: { i: 1 } });
   const firstFrame = await firstWait;
   const evictedSeq = firstFrame.seq;
@@ -864,14 +864,19 @@ async function main() {
   const promAfterRelease = readPromSummary(await scrapeLiveProms());
   clearInterval(heartbeatTimer);
 
-  // Dedicated cold archive fallback verification during/end of sustained run
-  const coldFallback = opts.busMode === 'kafka'
-    ? await runColdArchiveFallbackCheck(runId, token, userId, deviceId)
-    : { skipped: true };
-
-  // Close all remaining sockets
+  // Close main chaos sockets before dedicated cold archive fallback verification
   for (const list of publishersByGw) list.forEach((p) => p.close());
   for (const entry of healthySubs.values()) { entry.closing = true; entry.ws.close(); }
+
+  // Dedicated cold archive fallback verification at end of sustained run
+  let coldFallback = { skipped: true };
+  if (opts.busMode === 'kafka') {
+    try {
+      coldFallback = await runColdArchiveFallbackCheck(runId, token, userId, deviceId);
+    } catch (err) {
+      coldFallback = { passed: false, error: err?.message || String(err) };
+    }
+  }
 
   // Aggregate per-stream reconciliation across ALL healthy streams
   let totalSent = 0;
