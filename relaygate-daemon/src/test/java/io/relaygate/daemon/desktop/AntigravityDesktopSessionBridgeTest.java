@@ -152,7 +152,7 @@ class AntigravityDesktopSessionBridgeTest {
             List<Map<String, Object>> events = Collections.synchronizedList(new ArrayList<>());
 
             AntigravityDesktopSessionBridge bridge = new AntigravityDesktopSessionBridge(
-                    brainDir, "http://127.0.0.1:" + port, token, mapper, 40L, 5_000L);
+                    brainDir, "http://127.0.0.1:" + port, token, mapper, 40L, 120L, 5_000L);
             bridge.sendFollowUp(binding, cmd, "alice", tracker, (ch, id, p, m) -> events.add(p));
 
             CommandRecord done = tracker.find(binding.relaygateSessionId(), "req-82").orElseThrow();
@@ -168,6 +168,116 @@ class AntigravityDesktopSessionBridgeTest {
             sidecar.destroy();
             sidecar.waitFor(3, TimeUnit.SECONDS);
             sidecar.destroyForcibly();
+        }
+    }
+
+    @Test
+    void marksAmbiguousSidecarFailuresAsUncertainNotFailed() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger statusCode = new java.util.concurrent.atomic.AtomicInteger(502);
+        com.sun.net.httpserver.HttpServer httpServer = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        httpServer.createContext("/send-message", exchange -> {
+            int code = statusCode.get();
+            if (code == -1) {
+                // Force immediate connection close (ambiguous mid-flight IOException)
+                exchange.close();
+                return;
+            }
+            byte[] body = "{\"ok\":false,\"error\":\"ambiguous\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(code, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        httpServer.start();
+        try {
+            int port = httpServer.getAddress().getPort();
+            Path stateDir = tempDir.resolve("state-ambig");
+            ProjectAuthorization auth = new ProjectAuthorization(List.of(tempDir));
+            SessionBindingStore store = new SessionBindingStore(stateDir, mapper, auth);
+            CommandExecutionTracker tracker = new CommandExecutionTracker(stateDir, mapper);
+            SessionBinding binding = store.bind(SessionSource.ANTIGRAVITY_DESKTOP, "conv-ambig", tempDir.toString(), "Ambig", Set.of());
+            AntigravityDesktopSessionBridge bridge = new AntigravityDesktopSessionBridge(
+                    tempDir, "http://127.0.0.1:" + port, "tok", mapper, 30L, 100L, 2_000L);
+
+            for (int[] caseSpec : new int[][]{{502, 1}, {504, 1}, {-1, 1}, {503, 0}, {401, 0}}) {
+                statusCode.set(caseSpec[0]);
+                boolean expectUncertain = caseSpec[1] == 1;
+                String reqId = "req-sc-" + caseSpec[0];
+                CommandRecord cmd = tracker.beginOrGet(binding, reqId, "hello", 0, List.of()).record();
+                bridge.sendFollowUp(binding, cmd, "alice", tracker, (ch, id, p, m) -> {
+                });
+                CommandRecord after = tracker.find(binding.relaygateSessionId(), reqId).orElseThrow();
+                assertEquals(expectUncertain ? CommandState.UNCERTAIN : CommandState.FAILED, after.state(),
+                        "unexpected state for HTTP/mode " + caseSpec[0]);
+            }
+        } finally {
+            httpServer.stop(0);
+        }
+    }
+
+    @Test
+    void waitsForSettleWindowBeforeCompletingImplicitPlannerDone() throws Exception {
+        Path brainDir = Files.createDirectories(tempDir.resolve("brain-settle"));
+        Path allowed = Files.createDirectories(tempDir.resolve("ws-settle"));
+        Path convDir = Files.createDirectories(brainDir.resolve("conv-settle/.system_generated/logs"));
+        Path transcriptFile = convDir.resolve("transcript.jsonl");
+        Files.writeString(transcriptFile, "{\"type\":\"USER_INPUT\",\"turnId\":\"t1\",\"text\":\"Init\"}\n"
+                + "{\"type\":\"FINAL_RESPONSE\",\"status\":\"DONE\",\"text\":\"ready\"}\n");
+
+        com.sun.net.httpserver.HttpServer httpServer = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        httpServer.createContext("/send-message", exchange -> {
+            try {
+                // Immediately write intermediate planner DONE (NO explicit terminal marker)
+                Files.writeString(transcriptFile,
+                        "{\"type\":\"USER_INPUT\",\"turnId\":\"t1\",\"text\":\"Init\"}\n"
+                                + "{\"type\":\"FINAL_RESPONSE\",\"status\":\"DONE\",\"text\":\"ready\"}\n"
+                                + "{\"type\":\"SYSTEM_MESSAGE\",\"turnId\":\"t2\",\"text\":\"[rg:req-settle] go\"}\n"
+                                + "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"text\":\"PARTIAL_INTERMEDIATE\"}\n");
+                byte[] body = "{\"ok\":true,\"recipientId\":\"conv-settle\",\"receiptId\":\"r-1\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } finally {
+                exchange.close();
+            }
+        });
+        httpServer.start();
+        try {
+            int port = httpServer.getAddress().getPort();
+            Path stateDir = tempDir.resolve("state-settle");
+            ProjectAuthorization auth = new ProjectAuthorization(List.of(allowed));
+            SessionBindingStore store = new SessionBindingStore(stateDir, mapper, auth);
+            CommandExecutionTracker tracker = new CommandExecutionTracker(stateDir, mapper);
+            SessionBinding binding = store.bind(SessionSource.ANTIGRAVITY_DESKTOP, "conv-settle", allowed.toString(), "Settle", Set.of());
+            CommandRecord cmd = tracker.beginOrGet(binding, "req-settle", "go", 1, List.of("t1")).record();
+            List<Map<String, Object>> events = Collections.synchronizedList(new ArrayList<>());
+
+            // After 80ms (< settleGraceMs=350ms), append a follow-up tool step and then final response!
+            Thread writer = new Thread(() -> {
+                try {
+                    Thread.sleep(80);
+                    Files.writeString(transcriptFile, Files.readString(transcriptFile)
+                            + "{\"type\":\"TOOL_CALL\",\"toolName\":\"run_command\",\"status\":\"RUNNING\"}\n");
+                    Thread.sleep(120);
+                    Files.writeString(transcriptFile, Files.readString(transcriptFile)
+                            + "{\"type\":\"FINAL_RESPONSE\",\"status\":\"DONE\",\"text\":\"FINAL_COMPLETE_RESULT\"}\n");
+                } catch (Exception ignored) {
+                }
+            });
+            writer.start();
+
+            AntigravityDesktopSessionBridge bridge = new AntigravityDesktopSessionBridge(
+                    brainDir, "http://127.0.0.1:" + port, "tok", mapper, 30L, 350L, 5_000L);
+            bridge.sendFollowUp(binding, cmd, "alice", tracker, (ch, id, p, m) -> events.add(p));
+            writer.join(2_000);
+
+            CommandRecord done = tracker.find(binding.relaygateSessionId(), "req-settle").orElseThrow();
+            assertEquals(CommandState.COMPLETED, done.state());
+            assertTrue(done.assistantSummary().contains("FINAL_COMPLETE_RESULT"),
+                    "must not prematurely complete on PARTIAL_INTERMEDIATE: " + done.assistantSummary());
+            assertEquals(1, events.stream().filter(e -> "turn_completed".equals(e.get("type"))).count());
+        } finally {
+            httpServer.stop(0);
         }
     }
 }

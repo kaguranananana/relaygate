@@ -1206,12 +1206,21 @@
         pre.className = 'run-out';
         card.append(head, toolRow, pre);
         feed.appendChild(card);
-        entry = { card, cmdEl, badge, recBtn, toolRow, pre };
+        entry = { card, cmdEl, badge, recBtn, toolRow, pre, terminal: false };
         state.commands.set(reqId, entry);
+      }
+      const upperState = String(payload.state || '').toUpperCase();
+      const incomingTerminal = upperState === 'COMPLETED' || upperState === 'FAILED';
+      // Guard against out-of-order non-terminal frames regressing an already terminal command card.
+      if (entry.terminal && !incomingTerminal) {
+        return;
+      }
+      if (incomingTerminal) {
+        entry.terminal = true;
       }
       entry.badge.className = 'badge ' + disp.cls;
       entry.badge.textContent = disp.text + (payload.duplicate ? '(已防重)' : '');
-      const needsReconcile = ['RECEIVED', 'QUEUED', 'RUNNING', 'UNCERTAIN'].includes(String(payload.state || '').toUpperCase());
+      const needsReconcile = !entry.terminal && ['RECEIVED', 'QUEUED', 'RUNNING', 'UNCERTAIN'].includes(upperState);
       entry.recBtn.style.display = needsReconcile ? 'inline-block' : 'none';
       const metaParts = [reqId];
       if (payload.nativeReceiptId) metaParts.push(`回执=${String(payload.nativeReceiptId).slice(0, 12)}`);
@@ -1237,7 +1246,6 @@
       }
 
       // Clear persisted draft once native session has confirmed receipt (QUEUED/RUNNING/COMPLETED)
-      const upperState = String(payload.state || '').toUpperCase();
       const sesDraft = state.pendingDrafts[state.sessionId];
       if (sesDraft && sesDraft.clientRequestId === reqId && ['QUEUED', 'RUNNING', 'COMPLETED'].includes(upperState)) {
         if (promptEl.value.trim() === sesDraft.text) {
@@ -1465,7 +1473,9 @@
                 source: b.source,
                 nativeId: b.nativeSessionId,
               }),
-            }).catch(() => {}).finally(() => refreshSessionsAndSelect(b.relaygateSessionId));
+            }).catch((err) => {
+              appendSys(`会话元数据同步到 Control 失败: ${err.message || err}`);
+            }).finally(() => refreshSessionsAndSelect(b.relaygateSessionId));
           }
           return;
         }

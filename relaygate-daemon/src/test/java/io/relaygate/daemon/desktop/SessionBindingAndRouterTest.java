@@ -165,4 +165,56 @@ class SessionBindingAndRouterTest {
             assertFalse(restartedTracker.claimCompletionNotification(binding.relaygateSessionId(), "turn-99", "req-1"));
         }
     }
+
+    @Test
+    void abortsBeforeEnqueueWhenSnapshotTurnIdsFails() throws Exception {
+        Path allowed = Files.createDirectories(tempDir.resolve("proj-snap"));
+        Path stateDir = tempDir.resolve("state-snap");
+        ProjectAuthorization auth = new ProjectAuthorization(List.of(allowed));
+        SessionBindingStore store = new SessionBindingStore(stateDir, mapper, auth);
+        SessionBinding binding = store.bind(SessionSource.CODEX_DESKTOP, "thread-snap", allowed.toString(), "Snap", Set.of());
+        CommandExecutionTracker tracker = new CommandExecutionTracker(stateDir, mapper);
+        AtomicInteger enqueueCalls = new AtomicInteger(0);
+
+        DesktopSessionBridge failingSnapshotBridge = new DesktopSessionBridge() {
+            @Override
+            public SessionSource source() {
+                return SessionSource.CODEX_DESKTOP;
+            }
+
+            @Override
+            public List<DiscoveredDesktopSession> discover(ProjectAuthorization a, SessionBindingStore s) {
+                return List.of();
+            }
+
+            @Override
+            public DesktopContentSanitizer.SanitizedHistory readHistory(SessionBinding b) {
+                throw new DesktopBridgeException("snapshot_failed", "readThread unavailable");
+            }
+
+            @Override
+            public void sendFollowUp(SessionBinding b, CommandRecord cmd, String user, CommandExecutionTracker t, DesktopEventSink sink) {
+                enqueueCalls.incrementAndGet();
+            }
+
+            @Override
+            public ReconcileOutcome reconcile(SessionBinding b, CommandRecord cmd) {
+                return ReconcileOutcome.error(CommandState.UNCERTAIN, null, "snapshot_failed", "down");
+            }
+        };
+
+        List<Emitted> events = new CopyOnWriteArrayList<>();
+        ExecutorService exec = Executors.newSingleThreadExecutor();
+        try (DesktopSessionRouter router = new DesktopSessionRouter("mac-test", store, tracker,
+                Map.of(SessionSource.CODEX_DESKTOP, failingSnapshotBridge), exec)) {
+            router.submitFollowUp(binding.sessionChannel(), "req-snap-1", "继续", "alice",
+                    (ch, id, p, m) -> events.add(new Emitted(ch, id, p, m)));
+            assertEquals(0, enqueueCalls.get());
+            assertTrue(tracker.find(binding.relaygateSessionId(), "req-snap-1").isEmpty());
+            assertTrue(events.stream().anyMatch(e ->
+                    "desktop_error".equals(e.payload().get("type"))
+                            && "snapshot_failed".equals(e.payload().get("code"))
+                            && Boolean.TRUE.equals(e.payload().get("preserveDraft"))));
+        }
+    }
 }
