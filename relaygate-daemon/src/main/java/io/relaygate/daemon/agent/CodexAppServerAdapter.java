@@ -1,0 +1,400 @@
+package io.relaygate.daemon.agent;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.relaygate.protocol.ChannelName;
+
+import java.io.File;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Managed {@code codex app-server --stdio} adapter.
+ *
+ * <p>Never touches existing desktop sessions; each managed RelayGate session spawns its own
+ * subprocess and creates/resumes its own thread with {@code approvalPolicy=on-request} and
+ * zero auto-approval.</p>
+ */
+public class CodexAppServerAdapter implements AgentAdapter {
+
+    private static final Set<String> CAPABILITIES = Set.of(
+            "new_session",
+            "resume_session",
+            "read_history_non_ephemeral",
+            "prompt",
+            "steer",
+            "interrupt",
+            "approval"
+    );
+
+    private static final Map<String, Object> BOUNDARIES = Map.of(
+            "attachDesktopActive", false,
+            "ephemeralHistoryRead", false,
+            "autoApprove", false,
+            "note", "Managed independent threads only; cannot attach running desktop UI turns."
+    );
+
+    private final File workDir;
+    private final String codexBinary;
+    private final String sandboxMode;
+    private final ObjectMapper mapper;
+    private final ApprovalRegistry approvalRegistry;
+    private final ConcurrentHashMap<String, SessionState> sessions = new ConcurrentHashMap<>();
+
+    private static final class SessionState {
+        final ChannelName channel;
+        final JsonRpcStdioClient client;
+        final String threadId;
+        volatile String activeRunId;
+        volatile String activeTurnId;
+        volatile String activeCorrelationId;
+        volatile long activeRequestedAtMs;
+        volatile boolean firstDeltaSent;
+        volatile EventSink sink;
+        final AtomicBoolean closed = new AtomicBoolean(false);
+
+        SessionState(ChannelName channel, JsonRpcStdioClient client, String threadId) {
+            this.channel = channel;
+            this.client = client;
+            this.threadId = threadId;
+        }
+    }
+
+    public CodexAppServerAdapter(File workDir, ObjectMapper mapper, ApprovalRegistry approvalRegistry) {
+        this(workDir,
+                System.getenv().getOrDefault("RELAYGATE_CODEX_BIN", "codex"),
+                System.getenv().getOrDefault("RELAYGATE_CODEX_SANDBOX", "read-only"),
+                mapper,
+                approvalRegistry);
+    }
+
+    public CodexAppServerAdapter(File workDir,
+                                 String codexBinary,
+                                 String sandboxMode,
+                                 ObjectMapper mapper,
+                                 ApprovalRegistry approvalRegistry) {
+        this.workDir = workDir;
+        this.codexBinary = codexBinary;
+        this.sandboxMode = sandboxMode;
+        this.mapper = mapper;
+        this.approvalRegistry = approvalRegistry;
+    }
+
+    @Override
+    public String engine() {
+        return "codex";
+    }
+
+    @Override
+    public Set<String> capabilities() {
+        return CAPABILITIES;
+    }
+
+    @Override
+    public Map<String, Object> boundaries() {
+        return BOUNDARIES;
+    }
+
+    @Override
+    public void startTurn(TurnRequest request, EventSink sink) {
+        try {
+            SessionState state = getOrCreateSession(request, sink);
+            state.sink = sink;
+            state.activeRunId = request.runId();
+            state.activeCorrelationId = request.correlationId();
+            state.activeRequestedAtMs = request.requestedAtMs();
+            state.firstDeltaSent = false;
+
+            Map<String, Object> startMeta = new LinkedHashMap<>();
+            startMeta.put("engine", engine());
+            startMeta.put("runId", request.runId());
+            startMeta.put("correlationId", request.correlationId());
+            startMeta.put("requestAtMs", request.requestedAtMs());
+            startMeta.put("threadId", state.threadId);
+            sink.emit(request.sessionChannel(), "start-" + request.runId(),
+                    orderedMap("type", "start", "engine", engine(), "runId", request.runId(),
+                            "threadId", state.threadId, "command", request.content()),
+                    startMeta);
+
+            JsonNode result = state.client.requestSync("turn/start", Map.of(
+                    "threadId", state.threadId,
+                    "input", List.of(Map.of("type", "text", "text", request.content()))
+            ), 30);
+            String turnId = result == null ? null : result.path("turn").path("id").asText(null);
+            state.activeTurnId = turnId;
+        } catch (Exception e) {
+            sink.emit(request.sessionChannel(), "err-" + UUID.randomUUID(),
+                    orderedMap("type", "error", "engine", engine(), "runId", request.runId(),
+                            "message", String.valueOf(e.getMessage())),
+                    Map.of("engine", engine(), "runId", request.runId(), "correlationId", request.correlationId()));
+        }
+    }
+
+    @Override
+    public boolean steer(ChannelName sessionChannel, String runId, String content, EventSink sink) {
+        SessionState state = sessions.get(sessionChannel.value());
+        if (state == null || state.activeTurnId == null || !state.client.isAlive()) {
+            return false;
+        }
+        try {
+            state.sink = sink;
+            state.client.requestSync("turn/steer", Map.of(
+                    "threadId", state.threadId,
+                    "expectedTurnId", state.activeTurnId,
+                    "input", List.of(Map.of("type", "text", "text", content))
+            ), 15);
+            sink.emit(sessionChannel, "steer-" + UUID.randomUUID(),
+                    orderedMap("type", "status", "engine", engine(), "runId", runId, "status", "steered"),
+                    Map.of("engine", engine(), "runId", runId));
+            return true;
+        } catch (Exception e) {
+            sink.emit(sessionChannel, "err-" + UUID.randomUUID(),
+                    orderedMap("type", "error", "engine", engine(), "runId", runId,
+                            "message", "steer failed: " + e.getMessage()),
+                    Map.of("engine", engine(), "runId", runId));
+            return false;
+        }
+    }
+
+    @Override
+    public void interrupt(ChannelName sessionChannel, String runId) {
+        SessionState state = sessions.get(sessionChannel.value());
+        if (state == null || state.activeTurnId == null || !state.client.isAlive()) {
+            return;
+        }
+        try {
+            state.client.requestSync("turn/interrupt", Map.of(
+                    "threadId", state.threadId,
+                    "turnId", state.activeTurnId
+            ), 10);
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public boolean sendApprovalDecision(ApprovalRegistry.PendingApproval approval, String decision) {
+        SessionState state = sessions.get(approval.sessionChannel());
+        if (state == null || !state.client.isAlive()) {
+            return false;
+        }
+        String codexDecision = switch (decision == null ? "" : decision.toLowerCase()) {
+            case "accept", "approve", "allow" -> "accept";
+            case "cancel" -> "cancel";
+            default -> "decline";
+        };
+        try {
+            state.client.respond(approval.rpcRequestId(), Map.of("decision", codexDecision));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Override
+    public void closeSession(ChannelName sessionChannel) {
+        SessionState removed = sessions.remove(sessionChannel.value());
+        approvalRegistry.cancelBySession(sessionChannel.value());
+        if (removed != null && removed.closed.compareAndSet(false, true)) {
+            removed.client.close();
+        }
+    }
+
+    @Override
+    public void close() {
+        for (String key : List.copyOf(sessions.keySet())) {
+            closeSession(ChannelName.parse(key));
+        }
+    }
+
+    private SessionState getOrCreateSession(TurnRequest request, EventSink sink) throws Exception {
+        String key = request.sessionChannel().value();
+        SessionState existing = sessions.get(key);
+        if (existing != null && existing.client.isAlive()) {
+            return existing;
+        }
+        if (existing != null) {
+            sessions.remove(key, existing);
+            existing.client.close();
+        }
+
+        final SessionState[] holder = new SessionState[1];
+        JsonRpcStdioClient client = new JsonRpcStdioClient(
+                List.of(codexBinary, "app-server", "--stdio"),
+                workDir,
+                mapper,
+                (method, params) -> {
+                    SessionState s = holder[0];
+                    if (s != null) {
+                        handleNotification(s, method, params);
+                    }
+                },
+                (rpcId, msg) -> {
+                    SessionState s = holder[0];
+                    if (s != null) {
+                        handleServerRequest(s, rpcId, msg);
+                    }
+                },
+                reason -> {
+                    SessionState s = holder[0];
+                    if (s != null) {
+                        sessions.remove(key, s);
+                        approvalRegistry.cancelBySession(key);
+                    }
+                }
+        );
+
+        try {
+            client.requestSync("initialize", Map.of(
+                    "clientInfo", Map.of("name", "relaygate-daemon", "version", "0.1.0"),
+                    "capabilities", Map.of()
+            ), 15);
+            client.notify("initialized", Map.of());
+
+            JsonNode threadResp;
+            if (request.resumeThreadId() != null && !request.resumeThreadId().isBlank()) {
+                threadResp = client.requestSync("thread/resume", Map.of(
+                        "threadId", request.resumeThreadId(),
+                        "cwd", workDir.getAbsolutePath(),
+                        "approvalPolicy", "on-request",
+                        "sandbox", sandboxMode
+                ), 20);
+            } else {
+                Map<String, Object> startParams = new LinkedHashMap<>();
+                startParams.put("cwd", workDir.getAbsolutePath());
+                startParams.put("ephemeral", request.ephemeral());
+                startParams.put("approvalPolicy", "on-request");
+                startParams.put("sandbox", sandboxMode);
+                threadResp = client.requestSync("thread/start", startParams, 20);
+            }
+            String threadId = threadResp == null ? null : threadResp.path("thread").path("id").asText(null);
+            if (threadId == null || threadId.isBlank()) {
+                throw new IllegalStateException("codex did not return thread.id");
+            }
+            SessionState created = new SessionState(request.sessionChannel(), client, threadId);
+            created.sink = sink;
+            holder[0] = created;
+            sessions.put(key, created);
+            return created;
+        } catch (Exception e) {
+            client.close();
+            throw e;
+        }
+    }
+
+    private void handleNotification(SessionState state, String method, JsonNode params) {
+        EventSink sink = state.sink;
+        if (sink == null || params == null) {
+            return;
+        }
+        String runId = state.activeRunId != null ? state.activeRunId : "run";
+        String corr = state.activeCorrelationId != null ? state.activeCorrelationId : runId;
+
+        if ("item/agentMessage/delta".equals(method)) {
+            String delta = params.path("delta").asText("");
+            if (delta.isEmpty()) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            boolean isFirst = !state.firstDeltaSent;
+            state.firstDeltaSent = true;
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("engine", engine());
+            meta.put("runId", runId);
+            meta.put("correlationId", corr);
+            meta.put("emittedAtMs", now);
+            if (isFirst) {
+                meta.put("firstDelta", true);
+                meta.put("requestAtMs", state.activeRequestedAtMs);
+                meta.put("firstDeltaAtMs", now);
+                meta.put("engineTtftMs", Math.max(0L, now - state.activeRequestedAtMs));
+            }
+            sink.emit(state.channel, "chunk-" + UUID.randomUUID(),
+                    orderedMap("type", "chunk", "engine", engine(), "runId", runId,
+                            "delta", delta, "firstDelta", isFirst),
+                    meta);
+            return;
+        }
+
+        if ("item/started".equals(method) || "item/completed".equals(method)) {
+            JsonNode item = params.path("item");
+            String itemType = item.path("type").asText("");
+            if ("commandExecution".equals(itemType) || "fileChange".equals(itemType) || "mcpToolCall".equals(itemType)) {
+                String status = "item/started".equals(method) ? "running" : item.path("status").asText("completed");
+                String label = switch (itemType) {
+                    case "commandExecution" -> "command";
+                    case "fileChange" -> "file_change";
+                    default -> "mcp_tool";
+                };
+                sink.emit(state.channel, "tool-" + UUID.randomUUID(),
+                        orderedMap("type", "tool_status", "engine", engine(), "runId", runId,
+                                "tool", label, "status", status, "itemId", item.path("id").asText("")),
+                        Map.of("engine", engine(), "runId", runId, "correlationId", corr));
+            }
+            return;
+        }
+
+        if ("turn/completed".equals(method)) {
+            String status = params.path("turn").path("status").asText("completed");
+            int exitCode = "completed".equalsIgnoreCase(status) ? 0 : 1;
+            state.activeTurnId = null;
+            sink.emit(state.channel, "done-" + runId,
+                    orderedMap("type", "exit", "engine", engine(), "runId", runId,
+                            "status", status, "exitCode", exitCode, "threadId", state.threadId),
+                    Map.of("engine", engine(), "runId", runId, "correlationId", corr,
+                            "completedAtMs", System.currentTimeMillis()));
+        }
+    }
+
+    private void handleServerRequest(SessionState state, Object rpcId, JsonNode msg) {
+        String method = msg.path("method").asText("");
+        JsonNode params = msg.path("params");
+        EventSink sink = state.sink;
+        String runId = state.activeRunId != null ? state.activeRunId : "run";
+
+        if ("item/commandExecution/requestApproval".equals(method)
+                || "item/fileChange/requestApproval".equals(method)
+                || "item/permissions/requestApproval".equals(method)) {
+            String summary = switch (method) {
+                case "item/commandExecution/requestApproval" -> "command_approval";
+                case "item/fileChange/requestApproval" -> "file_change_approval";
+                default -> "permissions_approval";
+            };
+            String reason = params == null ? "" : params.path("reason").asText("");
+            String itemId = params == null ? "" : params.path("itemId").asText("");
+            ApprovalRegistry.PendingApproval pending = approvalRegistry.register(
+                    engine(), state.channel.value(), runId, rpcId, summary,
+                    Map.of("method", method, "itemId", itemId, "reason", reason));
+            if (sink != null) {
+                sink.emit(state.channel, "apr-" + pending.approvalId(),
+                        orderedMap("type", "approval_request",
+                                "engine", engine(),
+                                "runId", runId,
+                                "approvalId", pending.approvalId(),
+                                "kind", summary,
+                                "reason", reason,
+                                "expiresAtMs", pending.expiresAtMs(),
+                                "options", List.of("accept", "decline", "cancel")),
+                        Map.of("engine", engine(), "runId", runId, "approvalId", pending.approvalId()));
+            }
+            return;
+        }
+        // Unknown server request: fail closed instead of auto-approving.
+        try {
+            state.client.respond(rpcId, Map.of("decision", "decline"));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static Map<String, Object> orderedMap(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            m.put(String.valueOf(kv[i]), kv[i + 1]);
+        }
+        return m;
+    }
+}

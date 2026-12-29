@@ -72,6 +72,10 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
     @Override
     public void onMessage(ConsumerRecord<String, String> record, Acknowledgment ack) {
         long startNanos = System.nanoTime();
+        long onMessageMs = System.currentTimeMillis();
+        if (record.timestamp() > 0L) {
+            metrics.recordHop1ConsumeWaitMillis(onMessageMs - record.timestamp());
+        }
         WSEnvelope envelope;
         try {
             envelope = codec.decode(record.value());
@@ -85,7 +89,10 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
             ackSafely(ack);
         }
         String affinityKey = envelope.getChannel() != null ? envelope.getChannel() : String.valueOf(record.partition());
-        routeAffinityExecutor.execute(affinityKey, () -> processEnvelope(envelope, ack, startNanos));
+        routeAffinityExecutor.execute(affinityKey, () -> {
+            metrics.recordHop1QueueWaitNanos(System.nanoTime() - startNanos);
+            processEnvelope(envelope, ack, startNanos);
+        });
     }
 
     void processEnvelope(WSEnvelope envelope, Acknowledgment ack) {
@@ -106,14 +113,19 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
 
         try {
             if (envelope.getSeq() == null) {
+                long seqStart = System.nanoTime();
                 envelope.setSeq(seqGenerator.next(channel.value()));
+                metrics.recordHop1SeqGenNanos(System.nanoTime() - seqStart);
             }
             if (envelope.getServerTimestamp() == null) {
                 envelope.setServerTimestamp(System.currentTimeMillis());
             }
 
+            long lookupStart = System.nanoTime();
             Set<String> targetTopics = resolveTopicsSafely(channel, envelope.getId());
+            metrics.recordHop1RouteLookupNanos(System.nanoTime() - lookupStart);
             List<CompletableFuture<Void>> pendingSends = new ArrayList<>();
+            long forwardStart = System.nanoTime();
             if (targetTopics.isEmpty()) {
                 if (envelope.resolvePersist(channel) && routeRegistry.routingEnabled()) {
                     String selfTopic = slotClaimer.claimedTopic();
@@ -146,7 +158,9 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
                                     envelope.getChannel(), envelope.getId(), ex);
                             return;
                         }
-                        metrics.recordHop1LatencyNanos(System.nanoTime() - startNanos);
+                        long now = System.nanoTime();
+                        metrics.recordHop1ForwardWaitNanos(now - forwardStart);
+                        metrics.recordHop1LatencyNanos(now - startNanos);
                         if (!earlyAck) {
                             ackSafely(ack);
                         }

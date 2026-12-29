@@ -329,6 +329,108 @@
       text-align: center;
       word-break: break-word;
     }
+    .tool-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 6px 11px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.45);
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+    .tool-row:empty { display: none; }
+    .tool-chip {
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+    }
+    .tool-chip.done {
+      background: rgba(34, 197, 94, 0.12);
+      color: #86efac;
+      border-color: rgba(34, 197, 94, 0.25);
+    }
+    .approval-card {
+      align-self: stretch;
+      background: rgba(245, 158, 11, 0.08);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      border-radius: 13px;
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .approval-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 650;
+      color: #fcd34d;
+    }
+    .approval-meta {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+      word-break: break-all;
+    }
+    .approval-actions {
+      display: flex;
+      gap: 8px;
+    }
+    .approval-actions button {
+      flex: 1;
+      padding: 8px 10px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 650;
+      border: 1px solid var(--border);
+    }
+    .btn-accept { background: rgba(34, 197, 94, 0.2); border-color: rgba(34, 197, 94, 0.5) !important; color: #86efac; }
+    .btn-decline { background: rgba(239, 68, 68, 0.18); border-color: rgba(239, 68, 68, 0.45) !important; color: #fca5a5; }
+    .btn-cancel { background: var(--surface-2); color: var(--muted); }
+    .ttft-tag {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--muted);
+      padding: 4px 11px 0;
+    }
+    .engine-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .engine-pills {
+      display: flex;
+      gap: 6px;
+    }
+    .engine-pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .engine-pill.active {
+      border-color: var(--accent);
+      background: var(--accent-dim);
+      color: var(--accent);
+    }
+    .steer-btn {
+      padding: 4px 9px;
+      border-radius: 8px;
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      background: var(--accent-dim);
+      color: var(--accent);
+      font-size: 11.5px;
+      font-weight: 600;
+    }
 
     /* Composer */
     footer {
@@ -544,6 +646,14 @@
     </main>
 
     <footer>
+      <div class="engine-bar">
+        <div class="engine-pills" id="enginePills">
+          <button class="engine-pill active" data-engine="shell">Shell</button>
+          <button class="engine-pill" data-engine="codex">Codex</button>
+          <button class="engine-pill" data-engine="antigravity">Antigravity</button>
+        </div>
+        <button class="steer-btn" id="steerBtn" style="display:none">追加指令</button>
+      </div>
       <div class="chips" id="quickChips">
         <button class="chip" data-cmd="pwd && ls -la">ls -la</button>
         <button class="chip" data-cmd="git status -sb">git status</button>
@@ -577,8 +687,13 @@
       sessionId: '',
       subscribedSessionId: '',
       lastSeq: 0,
+      coldFallbackRetries: 0,
+      engine: 'shell',
+      activeRunId: '',
+      activeRunEngine: '',
       seenIds: new Set(),
       runs: new Map(),
+      approvals: new Map(),
       activeRunCount: 0,
       ws: null,
       pingTimer: null,
@@ -632,6 +747,8 @@
 
     function updateStopButton() {
       $('stopBtn').classList.toggle('active', state.activeRunCount > 0);
+      const canSteer = state.activeRunCount > 0 && state.activeRunEngine === 'codex' && state.activeRunId;
+      $('steerBtn').style.display = canSteer ? 'inline-block' : 'none';
     }
 
     function openDrawer(open) {
@@ -647,6 +764,9 @@
       feed.innerHTML = '';
       state.seenIds.clear();
       state.runs.clear();
+      state.approvals.clear();
+      state.activeRunId = '';
+      state.activeRunEngine = '';
       state.activeRunCount = 0;
       updateStopButton();
     }
@@ -702,6 +822,11 @@
       actions.append(badge, copyBtn);
       head.append(cmdEl, actions);
 
+      const toolRow = document.createElement('div');
+      toolRow.className = 'tool-row';
+      const ttftEl = document.createElement('div');
+      ttftEl.className = 'ttft-tag';
+      ttftEl.style.display = 'none';
       const pre = document.createElement('pre');
       pre.className = 'run-out';
       copyBtn.onclick = async () => {
@@ -712,12 +837,13 @@
         } catch {}
       };
 
-      card.append(head, pre);
+      card.append(head, toolRow, ttftEl, pre);
       feed.appendChild(card);
 
-      const entry = { card, cmdEl, badge, pre, finished: false, lines: 0 };
+      const entry = { card, cmdEl, badge, toolRow, ttftEl, pre, tools: new Map(), finished: false, lines: 0, engine: 'shell', ttftShown: false };
       state.runs.set(runId, entry);
       state.activeRunCount++;
+      state.activeRunId = runId;
       updateStopButton();
       scrollBottom();
       return entry;
@@ -733,7 +859,75 @@
       entry.badge.textContent = label;
     }
 
-    function renderEvent(id, seq, payload, isCold = false) {
+    function renderApprovalCard(payload) {
+      ensureNonEmpty();
+      const approvalId = payload.approvalId;
+      if (!approvalId || state.approvals.has(approvalId)) return;
+      const card = document.createElement('div');
+      card.className = 'approval-card';
+      const head = document.createElement('div');
+      head.className = 'approval-head';
+      const title = document.createElement('span');
+      title.textContent = `需要审批 · ${payload.kind || 'permission'}`;
+      const statusEl = document.createElement('span');
+      statusEl.className = 'badge running';
+      statusEl.textContent = '待处理';
+      head.append(title, statusEl);
+
+      const meta = document.createElement('div');
+      meta.className = 'approval-meta';
+      const expStr = payload.expiresAtMs ? new Date(payload.expiresAtMs).toLocaleTimeString('zh-CN') : '--';
+      meta.textContent = `run=${payload.runId || '--'} · id=${approvalId} · 截止 ${expStr}${payload.reason ? ' · ' + payload.reason : ''}`;
+
+      const actions = document.createElement('div');
+      actions.className = 'approval-actions';
+      const options = Array.isArray(payload.options) && payload.options.length ? payload.options : ['accept', 'decline'];
+      const buttons = [];
+      for (const opt of options) {
+        const b = document.createElement('button');
+        b.className = opt === 'accept' ? 'btn-accept' : (opt === 'decline' ? 'btn-decline' : 'btn-cancel');
+        b.textContent = opt === 'accept' ? '允许' : (opt === 'decline' ? '拒绝' : '取消');
+        b.onclick = () => sendApprovalDecision(payload.runId, approvalId, opt);
+        actions.appendChild(b);
+        buttons.push(b);
+      }
+      card.append(head, meta, actions);
+      feed.appendChild(card);
+      state.approvals.set(approvalId, { card, statusEl, buttons });
+      scrollBottom();
+    }
+
+    function updateApprovalCard(approvalId, ok, label) {
+      const entry = state.approvals.get(approvalId);
+      if (!entry) return;
+      entry.buttons.forEach((b) => (b.disabled = true));
+      entry.statusEl.className = 'badge ' + (ok ? 'ok' : 'fail');
+      entry.statusEl.textContent = label;
+    }
+
+    function sendApprovalDecision(runId, approvalId, decision) {
+      if (!state.ws || state.ws.readyState !== 1) {
+        appendSys('离线状态无法提交审批');
+        return;
+      }
+      const entry = state.approvals.get(approvalId);
+      if (entry) entry.buttons.forEach((b) => (b.disabled = true));
+      state.ws.send(JSON.stringify({
+        frameType: 'data',
+        id: 'apr-resp-' + approvalId + '-' + Date.now(),
+        channel: `daemon:${state.deviceId}`,
+        ackRequired: true,
+        payload: {
+          type: 'approval_response',
+          sessionChannel: `session:${state.sessionId}`,
+          runId,
+          approvalId,
+          decision,
+        },
+      }));
+    }
+
+    function renderEvent(id, seq, payload, isCold = false, meta = null) {
       if (id && state.seenIds.has(id)) return;
       if (id) state.seenIds.add(id);
       if (seq && seq > state.lastSeq) state.lastSeq = seq;
@@ -741,23 +935,77 @@
       if (payload && typeof payload === 'object') {
         const type = payload.type;
         const runId = payload.runId || 'stream';
+        const engine = payload.engine || meta?.engine || 'shell';
         if (type === 'start') {
           if (isCold && payload.command) appendUserBubble(payload.command);
-          getOrCreateRunCard(runId, payload.command || '');
+          const entry = getOrCreateRunCard(runId, payload.command || '');
+          entry.engine = engine;
+          state.activeRunEngine = engine;
+          updateStopButton();
           return;
         }
         if (type === 'chunk') {
           const entry = getOrCreateRunCard(runId);
-          entry.pre.textContent += (entry.lines > 0 ? '\n' : '') + (payload.delta ?? '');
+          entry.engine = engine;
+          const isLineMode = engine === 'shell';
+          const text = payload.delta ?? '';
+          entry.pre.textContent += (isLineMode && entry.lines > 0 ? '\n' : '') + text;
           entry.lines++;
+          if (!isCold && !entry.ttftShown && meta && meta.firstDelta) {
+            entry.ttftShown = true;
+            const e2e = typeof meta.firstDeltaAtMs === 'number' ? Math.max(0, Date.now() - meta.firstDeltaAtMs) : null;
+            const parts = [];
+            if (typeof meta.engineTtftMs === 'number') parts.push(`请求→首字 ${meta.engineTtftMs}ms`);
+            if (e2e !== null) parts.push(`首字→收帧 ${e2e}ms*`);
+            if (parts.length) {
+              entry.ttftEl.textContent = parts.join(' · ') + (meta.correlationId ? ` · corr=${meta.correlationId}` : '');
+              entry.ttftEl.style.display = 'block';
+            }
+          }
           entry.pre.scrollTop = entry.pre.scrollHeight;
           scrollBottom();
+          return;
+        }
+        if (type === 'tool_status') {
+          const entry = getOrCreateRunCard(runId);
+          const key = payload.itemId || payload.tool || 'tool';
+          let chip = entry.tools.get(key);
+          if (!chip) {
+            chip = document.createElement('span');
+            chip.className = 'tool-chip';
+            entry.toolRow.appendChild(chip);
+            entry.tools.set(key, chip);
+          }
+          const done = ['completed', 'failed', 'cancelled'].includes(String(payload.status || '').toLowerCase());
+          chip.className = 'tool-chip' + (done ? ' done' : '');
+          chip.textContent = `${payload.tool || 'tool'}:${payload.status || 'running'}`;
+          return;
+        }
+        if (type === 'approval_request') {
+          renderApprovalCard(payload);
+          return;
+        }
+        if (type === 'approval_resolved') {
+          updateApprovalCard(payload.approvalId, payload.decision === 'accept', payload.decision === 'accept' ? '已允许' : `已${payload.decision}`);
+          return;
+        }
+        if (type === 'approval_rejected') {
+          updateApprovalCard(payload.approvalId, false, `已拒绝(${payload.status || 'invalid'})`);
+          return;
+        }
+        if (type === 'capabilities') {
+          const caps = Object.entries(payload.engines || {}).map(([k, v]) => `${k}:[${(v.capabilities || []).join(',')}]`).join(' | ');
+          appendSys(`能力清单: ${caps}`);
+          return;
+        }
+        if (type === 'status') {
+          appendSys(`[${engine}] ${payload.status}`);
           return;
         }
         if (type === 'exit') {
           const entry = getOrCreateRunCard(runId);
           const code = Number(payload.exitCode ?? 0);
-          finishRunCard(entry, code === 0, `exit ${code}`);
+          finishRunCard(entry, code === 0, payload.status ? `${payload.status}` : `exit ${code}`);
           return;
         }
         if (type === 'error') {
@@ -925,6 +1173,7 @@
       state.sessionId = sessionId;
       if (ses && ses.deviceId) state.deviceId = ses.deviceId;
       state.lastSeq = 0;
+      state.coldFallbackRetries = 0;
       persist();
       renderDrawer();
       clearFeed();
@@ -1006,10 +1255,12 @@
         const expectedChannel = `session:${state.sessionId}`;
         if (frame.frameType === 'data') {
           if (frame.channel && frame.channel !== expectedChannel) return;
-          renderEvent(frame.id, frame.seq, frame.payload, false);
+          renderEvent(frame.id, frame.seq, frame.payload, false, frame.meta || null);
           if (frame.ackRequired && frame.id) {
             ws.send(JSON.stringify({ frameType: 'ack', ackId: frame.id }));
           }
+        } else if (frame.frameType === 'caught_up') {
+          state.coldFallbackRetries = 0;
         } else if (frame.frameType === 'reconnect') {
           appendSys('网关平滑切换，正在重连...');
           ws.close();
@@ -1017,8 +1268,21 @@
           if (frame.channel && frame.channel !== expectedChannel) return;
           const code = frame.payload?.code;
           if (code === 'cursor_expired') {
+            const beforeSeq = state.lastSeq;
             appendSys('断点超窗，正在从冷归档补齐...');
-            try { await coldReplay(frame.channel || expectedChannel, state.lastSeq); } catch {}
+            try {
+              await coldReplay(frame.channel || expectedChannel, beforeSeq);
+              if (state.lastSeq > beforeSeq && state.coldFallbackRetries < 2) {
+                state.coldFallbackRetries++;
+                subscribeCurrentSession();
+              } else {
+                state.coldFallbackRetries = 0;
+                appendSys('冷归档暂未追平窗口，保留已加载历史并继续接收实时流');
+                if (state.ws && state.ws.readyState === 1) {
+                  state.ws.send(JSON.stringify({ frameType: 'subscribe', channel: expectedChannel }));
+                }
+              }
+            } catch {}
           } else if (code === 'unauthorized') {
             try {
               await mintToken();
@@ -1062,23 +1326,48 @@
         return;
       }
       const runId = 'run-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+      const correlationId = 'corr-' + runId;
       state.ws.send(JSON.stringify({
         frameType: 'data',
         id: 'ui-' + runId,
         channel: `daemon:${state.deviceId}`,
         ackRequired: true,
+        meta: { correlationId, requestAtMs: Date.now() },
         payload: {
           type: 'prompt',
+          engine: state.engine,
           runId,
           sessionChannel: `session:${state.sessionId}`,
           content: text,
+          ephemeral: false,
         },
       }));
-      appendUserBubble(text);
+      appendUserBubble(`[${state.engine}] ${text}`);
       if (customText === undefined) {
         promptEl.value = '';
         promptEl.style.height = 'auto';
       }
+    }
+
+    function sendSteer() {
+      const text = promptEl.value.trim();
+      if (!text || !state.ws || state.ws.readyState !== 1 || !state.activeRunId) return;
+      state.ws.send(JSON.stringify({
+        frameType: 'data',
+        id: 'steer-' + Date.now(),
+        channel: `daemon:${state.deviceId}`,
+        ackRequired: true,
+        payload: {
+          type: 'steer',
+          engine: state.activeRunEngine || state.engine,
+          runId: state.activeRunId,
+          sessionChannel: `session:${state.sessionId}`,
+          content: text,
+        },
+      }));
+      appendUserBubble(`[追加] ${text}`);
+      promptEl.value = '';
+      promptEl.style.height = 'auto';
     }
 
     function sendStop() {
@@ -1088,7 +1377,13 @@
         id: 'ctrl-' + Date.now(),
         channel: `daemon:${state.deviceId}`,
         ackRequired: true,
-        payload: { type: 'control', command: 'stop' },
+        payload: {
+          type: 'control',
+          command: 'stop',
+          engine: state.activeRunEngine || state.engine,
+          sessionChannel: `session:${state.sessionId}`,
+          runId: state.activeRunId || undefined,
+        },
       }));
       appendSys('已发送停止信号');
     }
@@ -1139,7 +1434,15 @@
     $('menuBtn').onclick = () => openDrawer(true);
     backdrop.onclick = () => openDrawer(false);
     $('stopBtn').onclick = sendStop;
+    $('steerBtn').onclick = sendSteer;
     $('sendBtn').onclick = () => sendPrompt();
+    $('enginePills').onclick = (e) => {
+      const btn = e.target.closest('.engine-pill');
+      if (!btn) return;
+      state.engine = btn.dataset.engine;
+      document.querySelectorAll('.engine-pill').forEach((p) => p.classList.toggle('active', p === btn));
+      promptEl.placeholder = state.engine === 'shell' ? '发送 Shell 命令...' : `发送指令给 ${btn.textContent}...`;
+    };
     $('reconnectBtn').onclick = () => { openDrawer(false); connectWs(); };
     $('logoutBtn').onclick = () => {
       clearTimers();

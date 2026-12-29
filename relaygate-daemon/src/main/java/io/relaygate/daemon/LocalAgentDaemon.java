@@ -1,6 +1,10 @@
 package io.relaygate.daemon;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.relaygate.daemon.agent.AgentAdapter;
+import io.relaygate.daemon.agent.AntigravityAcpAdapter;
+import io.relaygate.daemon.agent.ApprovalRegistry;
+import io.relaygate.daemon.agent.CodexAppServerAdapter;
 import io.relaygate.protocol.ChannelName;
 import io.relaygate.protocol.ChannelNamespace;
 import io.relaygate.protocol.WSEnvelope;
@@ -19,8 +23,12 @@ import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -58,7 +66,12 @@ public class LocalAgentDaemon {
     private final WSEnvelopeCodec codec = new WSEnvelopeCodec();
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
-    private final ExecutorService runner = Executors.newSingleThreadExecutor(r -> {
+    private final ExecutorService runner = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "daemon-agent-runner");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ExecutorService shellRunner = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "daemon-command-runner");
         t.setDaemon(true);
         return t;
@@ -76,6 +89,11 @@ public class LocalAgentDaemon {
     private final AtomicReference<Process> activeProcess = new AtomicReference<>();
     private final AtomicReference<WebSocket> activeSocket = new AtomicReference<>();
     private final ConcurrentHashMap<String, AtomicLong> sessionSeqs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> sessionEngines = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Deque<Map<String, Object>>> sessionMetaRing = new ConcurrentHashMap<>();
+    private static final int MAX_DIAG_META_PER_SESSION = 100;
+    private final ApprovalRegistry approvalRegistry = new ApprovalRegistry(120_000L);
+    private final Map<String, AgentAdapter> adapters;
     private final EventBatchArchiver archiver;
     private final AtomicReference<String> bearerToken;
     private final AtomicBoolean running = new AtomicBoolean(true);
@@ -110,6 +128,10 @@ public class LocalAgentDaemon {
         this.accessPasscode = accessPasscode;
         this.workDir = (workDir != null && workDir.isDirectory()) ? workDir : new File(System.getProperty("user.dir"));
         this.bearerToken = new AtomicReference<>(bearerToken);
+        this.adapters = Map.of(
+                "codex", new CodexAppServerAdapter(this.workDir, this.objectMapper, this.approvalRegistry),
+                "antigravity", new AntigravityAcpAdapter(this.workDir, this.objectMapper, this.approvalRegistry)
+        );
         this.archiver = (this.controlBaseUrl == null)
                 ? null : new EventBatchArchiver(this.controlBaseUrl, bearerToken);
     }
@@ -117,6 +139,7 @@ public class LocalAgentDaemon {
     public void start() throws InterruptedException {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             running.set(false);
+            adapters.values().forEach(AgentAdapter::close);
             Process p = activeProcess.getAndSet(null);
             if (p != null) {
                 p.descendants().forEach(ProcessHandle::destroyForcibly);
@@ -131,6 +154,7 @@ public class LocalAgentDaemon {
             }
             heartbeatScheduler.shutdownNow();
             sendExecutor.shutdownNow();
+            shellRunner.shutdownNow();
             runner.shutdownNow();
         }));
 
@@ -291,7 +315,58 @@ public class LocalAgentDaemon {
             return;
         }
         String type = String.valueOf(map.get("type"));
+        if ("capabilities".equals(type)) {
+            String sessionCh = map.get("sessionChannel") == null ? null : String.valueOf(map.get("sessionChannel"));
+            if (sessionCh != null && !sessionCh.isBlank()) {
+                emitCapabilities(ChannelName.parse(sessionCh));
+            }
+            return;
+        }
+        if ("diagnostics".equals(type)) {
+            String sessionCh = map.get("sessionChannel") == null ? null : String.valueOf(map.get("sessionChannel"));
+            if (sessionCh != null && !sessionCh.isBlank()) {
+                emitDiagnostics(ChannelName.parse(sessionCh));
+            }
+            return;
+        }
+        if ("approval_response".equals(type)) {
+            String sessionCh = map.get("sessionChannel") == null ? "" : String.valueOf(map.get("sessionChannel"));
+            String runId = map.get("runId") == null ? "" : String.valueOf(map.get("runId"));
+            String approvalId = map.get("approvalId") == null ? "" : String.valueOf(map.get("approvalId"));
+            String decision = map.get("decision") == null ? "decline" : String.valueOf(map.get("decision"));
+            handleApprovalResponse(sessionCh, runId, approvalId, decision);
+            return;
+        }
+        if ("steer".equals(type)) {
+            String sessionCh = map.get("sessionChannel") == null ? "" : String.valueOf(map.get("sessionChannel"));
+            String runId = map.get("runId") == null ? "" : String.valueOf(map.get("runId"));
+            String content = map.get("content") == null ? "" : String.valueOf(map.get("content"));
+            String engine = resolveEngine(map, sessionCh);
+            AgentAdapter adapter = adapters.get(engine);
+            if (adapter != null && !sessionCh.isBlank()) {
+                ChannelName ch = ChannelName.parse(sessionCh);
+                runner.execute(() -> {
+                    boolean ok = adapter.steer(ch, runId, content, this::emitSessionEvent);
+                    if (!ok) {
+                        emitSessionEvent(ch, "err-" + UUID.randomUUID(),
+                                orderedMap("type", "error", "engine", engine, "runId", runId,
+                                        "message", "steer not supported or no active turn for engine=" + engine),
+                                Map.of("engine", engine, "runId", runId));
+                    }
+                });
+            }
+            return;
+        }
         if ("control".equals(type) && "stop".equals(map.get("command"))) {
+            String sessionCh = map.get("sessionChannel") == null ? null : String.valueOf(map.get("sessionChannel"));
+            String runId = map.get("runId") == null ? null : String.valueOf(map.get("runId"));
+            String engine = resolveEngine(map, sessionCh);
+            AgentAdapter adapter = adapters.get(engine);
+            if (adapter != null && sessionCh != null && !sessionCh.isBlank()) {
+                adapter.interrupt(ChannelName.parse(sessionCh), runId);
+                System.out.println("[daemon] interrupt forwarded to engine=" + engine + " session=" + sessionCh);
+                return;
+            }
             Process p = activeProcess.getAndSet(null);
             if (p != null) {
                 p.descendants().forEach(ProcessHandle::destroyForcibly);
@@ -304,33 +379,140 @@ public class LocalAgentDaemon {
             String sessionCh = map.get("sessionChannel") == null ? "session:demo-1" : String.valueOf(map.get("sessionChannel"));
             String content = map.get("content") == null ? "" : String.valueOf(map.get("content"));
             String runId = map.get("runId") == null ? "run-" + UUID.randomUUID().toString().substring(0, 8) : String.valueOf(map.get("runId"));
-            runner.execute(() -> streamShellOutput(ChannelName.parse(sessionCh), runId, content));
+            String engine = map.get("engine") == null ? "shell" : String.valueOf(map.get("engine")).trim().toLowerCase();
+            String resumeThreadId = map.get("resumeThreadId") == null ? null : String.valueOf(map.get("resumeThreadId"));
+            boolean ephemeral = Boolean.TRUE.equals(map.get("ephemeral"));
+            String correlationId = extractCorrelationId(envelope, runId);
+            long requestedAtMs = envelope.getServerTimestamp() != null ? envelope.getServerTimestamp() : System.currentTimeMillis();
+            ChannelName target = ChannelName.parse(sessionCh);
+            if (adapters.containsKey(engine)) {
+                AgentAdapter adapter = adapters.get(engine);
+                sessionEngines.put(target.value(), engine);
+                AgentAdapter.TurnRequest req = new AgentAdapter.TurnRequest(
+                        target, runId, correlationId, content, resumeThreadId, ephemeral, requestedAtMs);
+                runner.execute(() -> adapter.startTurn(req, this::emitSessionEvent));
+            } else {
+                sessionEngines.put(target.value(), "shell");
+                shellRunner.execute(() -> streamShellOutput(target, runId, correlationId, requestedAtMs, content));
+            }
         }
     }
 
-    private void streamShellOutput(ChannelName sessionChannel, String runId, String command) {
+    private String resolveEngine(Map<?, ?> map, String sessionCh) {
+        if (map.get("engine") != null && !String.valueOf(map.get("engine")).isBlank()) {
+            return String.valueOf(map.get("engine")).trim().toLowerCase();
+        }
+        if (sessionCh != null && !sessionCh.isBlank()) {
+            String remembered = sessionEngines.get(sessionCh);
+            if (remembered != null) {
+                return remembered;
+            }
+        }
+        return "shell";
+    }
+
+    private String extractCorrelationId(WSEnvelope envelope, String fallback) {
+        if (envelope.getMeta() != null && envelope.getMeta().get("correlationId") != null) {
+            return String.valueOf(envelope.getMeta().get("correlationId"));
+        }
+        return fallback;
+    }
+
+    private void emitCapabilities(ChannelName sessionChannel) {
+        Map<String, Object> engines = new LinkedHashMap<>();
+        engines.put("shell", orderedMap(
+                "capabilities", List.of("prompt", "interrupt"),
+                "boundaries", Map.of("attachDesktopActive", false, "approval", false)));
+        for (AgentAdapter adapter : adapters.values()) {
+            engines.put(adapter.engine(), orderedMap(
+                    "capabilities", adapter.capabilities().stream().sorted().toList(),
+                    "boundaries", adapter.boundaries()));
+        }
+        emitSessionEvent(sessionChannel, "caps-" + UUID.randomUUID(),
+                orderedMap("type", "capabilities", "deviceId", nodeId, "engines", engines),
+                Map.of("kind", "capabilities"));
+    }
+
+    private void emitDiagnostics(ChannelName sessionChannel) {
+        Deque<Map<String, Object>> ring = sessionMetaRing.get(sessionChannel.value());
+        List<Map<String, Object>> snapshot;
+        if (ring == null) {
+            snapshot = List.of();
+        } else {
+            synchronized (ring) {
+                snapshot = List.copyOf(ring);
+            }
+        }
+        emitSessionEvent(sessionChannel, "diag-" + UUID.randomUUID(),
+                orderedMap("type", "diagnostics", "sessionChannel", sessionChannel.value(),
+                        "count", snapshot.size(), "events", snapshot),
+                Map.of("kind", "diagnostics"));
+    }
+
+    private void handleApprovalResponse(String sessionCh, String runId, String approvalId, String decision) {
+        if (sessionCh.isBlank()) {
+            return;
+        }
+        ChannelName ch = ChannelName.parse(sessionCh);
+        ApprovalRegistry.ResolutionResult res = approvalRegistry.resolve(approvalId, ch.value(), runId);
+        if (!res.accepted()) {
+            emitSessionEvent(ch, "apr-rej-" + UUID.randomUUID(),
+                    orderedMap("type", "approval_rejected", "runId", runId, "approvalId", approvalId,
+                            "status", res.status().name().toLowerCase(), "reason", res.reason()),
+                    Map.of("kind", "approval_rejected", "runId", runId, "approvalId", approvalId));
+            return;
+        }
+        ApprovalRegistry.PendingApproval pending = res.approval();
+        AgentAdapter adapter = adapters.get(pending.engine());
+        boolean sent = adapter != null && adapter.sendApprovalDecision(pending, decision);
+        emitSessionEvent(ch, "apr-ok-" + approvalId,
+                orderedMap("type", "approval_resolved", "engine", pending.engine(), "runId", runId,
+                        "approvalId", approvalId, "decision", decision, "forwarded", sent),
+                Map.of("kind", "approval_resolved", "engine", pending.engine(), "runId", runId, "approvalId", approvalId));
+    }
+
+    private void streamShellOutput(ChannelName sessionChannel, String runId, String correlationId, long requestedAtMs, String command) {
         emitSessionEvent(sessionChannel, "start-" + runId,
-                orderedMap("type", "start", "runId", runId, "command", command, "cwd", workDir.getAbsolutePath()));
+                orderedMap("type", "start", "engine", "shell", "runId", runId, "command", command, "cwd", workDir.getAbsolutePath()),
+                Map.of("engine", "shell", "runId", runId, "correlationId", correlationId, "requestAtMs", requestedAtMs));
         try {
             ProcessBuilder pb = buildShellCommand(command)
                     .directory(workDir)
                     .redirectErrorStream(true);
             Process proc = pb.start();
             activeProcess.set(proc);
+            boolean firstDelta = true;
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
+                    long now = System.currentTimeMillis();
+                    Map<String, Object> meta = new LinkedHashMap<>();
+                    meta.put("engine", "shell");
+                    meta.put("runId", runId);
+                    meta.put("correlationId", correlationId);
+                    meta.put("emittedAtMs", now);
+                    if (firstDelta) {
+                        meta.put("firstDelta", true);
+                        meta.put("requestAtMs", requestedAtMs);
+                        meta.put("firstDeltaAtMs", now);
+                        meta.put("engineTtftMs", Math.max(0L, now - requestedAtMs));
+                    }
                     emitSessionEvent(sessionChannel, "chunk-" + UUID.randomUUID(),
-                            orderedMap("type", "chunk", "runId", runId, "delta", line));
+                            orderedMap("type", "chunk", "engine", "shell", "runId", runId,
+                                    "delta", line, "firstDelta", firstDelta),
+                            meta);
+                    firstDelta = false;
                 }
             }
             int exitCode = proc.waitFor();
             emitSessionEvent(sessionChannel, "done-" + runId,
-                    orderedMap("type", "exit", "runId", runId, "exitCode", exitCode));
+                    orderedMap("type", "exit", "engine", "shell", "runId", runId, "exitCode", exitCode),
+                    Map.of("engine", "shell", "runId", runId, "correlationId", correlationId));
         } catch (Exception e) {
             emitSessionEvent(sessionChannel, "err-" + UUID.randomUUID(),
-                    orderedMap("type", "error", "runId", runId, "message", String.valueOf(e.getMessage())));
+                    orderedMap("type", "error", "engine", "shell", "runId", runId, "message", String.valueOf(e.getMessage())),
+                    Map.of("engine", "shell", "runId", runId, "correlationId", correlationId));
         } finally {
             activeProcess.set(null);
         }
@@ -349,20 +531,53 @@ public class LocalAgentDaemon {
     }
 
     private void emitSessionEvent(ChannelName sessionChannel, String id, Map<String, Object> payload) {
+        emitSessionEvent(sessionChannel, id, payload, null);
+    }
+
+    private void emitSessionEvent(ChannelName sessionChannel, String id, Map<String, Object> payload, Map<String, Object> meta) {
         // Align with gateway PerChannelSeqGenerator epoch-based monotonic sequence space
         long ts = System.currentTimeMillis();
         long seq = sessionSeqs.computeIfAbsent(sessionChannel.value(), k -> new AtomicLong(0L))
                 .updateAndGet(prev -> Math.max(prev + 1L, ts * 1_000L));
+        recordSanitizedMetadata(sessionChannel.value(), seq, id, payload.get("type"), meta, ts);
         WSEnvelope envelope = WSEnvelope.builder(WSFrameType.DATA)
                 .id(id)
                 .channel(sessionChannel)
                 .seq(seq)
                 .serverTimestamp(ts)
+                .meta(meta)
                 .payload(payload)
                 .build();
         enqueueSend(null, envelope);
         if (archiver != null) {
             archiver.enqueue(sessionChannel.value(), seq, id, "daemon:" + nodeId, payload, ts);
+        }
+    }
+
+    /**
+     * Keeps a bounded, sanitized metadata ring buffer per session (no tokens, prompts, command bodies,
+     * or tool outputs) for targeted session diagnostics.
+     */
+    private void recordSanitizedMetadata(String channel, long seq, String eventId, Object eventType,
+                                         Map<String, Object> meta, long ts) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("ts", ts);
+        item.put("seq", seq);
+        item.put("id", eventId);
+        item.put("type", eventType == null ? "unknown" : String.valueOf(eventType));
+        if (meta != null) {
+            for (String allowed : List.of("engine", "runId", "correlationId", "firstDelta", "engineTtftMs", "approvalId", "kind")) {
+                if (meta.containsKey(allowed)) {
+                    item.put(allowed, meta.get(allowed));
+                }
+            }
+        }
+        Deque<Map<String, Object>> ring = sessionMetaRing.computeIfAbsent(channel, k -> new ArrayDeque<>());
+        synchronized (ring) {
+            ring.addLast(item);
+            while (ring.size() > MAX_DIAG_META_PER_SESSION) {
+                ring.removeFirst();
+            }
         }
     }
 

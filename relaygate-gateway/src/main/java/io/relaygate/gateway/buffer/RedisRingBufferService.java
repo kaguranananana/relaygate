@@ -3,6 +3,7 @@ package io.relaygate.gateway.buffer;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.relaygate.gateway.config.RingBufferProperties;
+import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.protocol.ChannelName;
 import io.relaygate.protocol.GatewayTransportException;
 import org.slf4j.Logger;
@@ -79,15 +80,24 @@ public class RedisRingBufferService implements RingBufferService, AutoCloseable 
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
     private final RingBufferProperties config;
+    private final GatewayMetrics metrics;
     private final ExecutorService trimExecutor;
     private final Set<String> trimInFlight = ConcurrentHashMap.newKeySet();
 
     public RedisRingBufferService(StringRedisTemplate redisTemplate,
                                   ObjectMapper objectMapper,
                                   RingBufferProperties config) {
+        this(redisTemplate, objectMapper, config, null);
+    }
+
+    public RedisRingBufferService(StringRedisTemplate redisTemplate,
+                                  ObjectMapper objectMapper,
+                                  RingBufferProperties config,
+                                  GatewayMetrics metrics) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
         this.config = config;
+        this.metrics = metrics;
         this.appendScript = new DefaultRedisScript<>(APPEND_IF_ABSENT_LUA, List.class);
         this.trimScript = new DefaultRedisScript<>(TRIM_LUA, Long.class);
         this.unlockScript = new DefaultRedisScript<>(UNLOCK_LUA, Long.class);
@@ -105,6 +115,7 @@ public class RedisRingBufferService implements RingBufferService, AutoCloseable 
         String serialized = serialize(record);
         long ttlMillis = TimeUnit.MINUTES.toMillis(config.getKeyTtlMinutes());
 
+        long appendStart = System.nanoTime();
         List<?> result = redisTemplate.execute(
                 appendScript,
                 List.of(zsetKey, bodyKey),
@@ -113,6 +124,9 @@ public class RedisRingBufferService implements RingBufferService, AutoCloseable 
                 serialized,
                 String.valueOf(ttlMillis)
         );
+        if (metrics != null) {
+            metrics.recordRedisAppendNanos(System.nanoTime() - appendStart);
+        }
         if (result == null || result.size() < 3) {
             throw GatewayTransportException.internal("unexpected null result from Redis ring buffer append", null);
         }

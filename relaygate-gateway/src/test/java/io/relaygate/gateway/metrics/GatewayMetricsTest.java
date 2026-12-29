@@ -101,12 +101,29 @@ class GatewayMetricsTest {
         assertThat(registry.counter("relaygate.replay.total").count()).isEqualTo(2.0);
         assertThat(registry.counter("relaygate.replay.cursor_expired").count()).isEqualTo(1.0);
 
-        // 4) Hop-1 / Hop-2 timers & Netty direct memory gauge registered
+        // 4) Hop-1 / Hop-2 stage breakdown timers & Netty direct memory gauge registered
         metrics.recordHop1LatencyNanos(1_500_000L);
+        metrics.recordHop1ConsumeWaitMillis(12L);
+        metrics.recordHop1QueueWaitNanos(400_000L);
+        metrics.recordHop1RouteLookupNanos(300_000L);
+        metrics.recordHop1SeqGenNanos(250_000L);
+        metrics.recordHop1ForwardWaitNanos(900_000L);
         metrics.recordHop2LatencyNanos(2_000_000L);
+        metrics.recordHop2ConsumeWaitMillis(8L);
+        metrics.recordHop2QueueWaitNanos(350_000L);
+        metrics.recordRedisAppendNanos(500_000L);
         metrics.recordInboundFrameSize(512);
         assertThat(registry.timer("relaygate.kafka.hop1.latency").count()).isEqualTo(1L);
+        assertThat(registry.timer("relaygate.kafka.hop1.consume_wait").count()).isEqualTo(1L);
+        assertThat(registry.timer("relaygate.kafka.hop1.queue_wait").count()).isEqualTo(1L);
+        assertThat(registry.timer("relaygate.kafka.hop1.route_lookup").count()).isEqualTo(1L);
+        assertThat(registry.timer("relaygate.kafka.hop1.seq_gen").count()).isEqualTo(1L);
+        assertThat(registry.timer("relaygate.kafka.hop1.forward_wait").count()).isEqualTo(1L);
         assertThat(registry.timer("relaygate.kafka.hop2.latency").count()).isEqualTo(1L);
+        assertThat(registry.timer("relaygate.kafka.hop2.consume_wait").count()).isEqualTo(1L);
+        assertThat(registry.timer("relaygate.kafka.hop2.queue_wait").count()).isEqualTo(1L);
+        assertThat(registry.timer("relaygate.redis.ringbuffer.append").count()).isEqualTo(1L);
+        assertThat(registry.timer("relaygate.netty.write_completion").count()).isEqualTo(1L);
         assertThat(registry.find("relaygate.frame.size.bytes").tag("direction", "inbound").summary().count())
                 .isEqualTo(1L);
         assertThat(registry.find("relaygate.netty.direct.memory.bytes").gauge()).isNotNull();

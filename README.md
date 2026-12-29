@@ -2,7 +2,9 @@
 
 > **面向 AI Agent 与远程设备的双向实时 WebSocket 长连接网关（Java 17 · Netty · Kafka · Redis Lua · MySQL）**
 
-RelayGate 是一个**纯管道（Pure Pipe）式实时消息传输基础设施**，用于统一连接多端控制台（手机 H5 / Web / IDE）与运行在本机或云端的 AI Agent 守护进程（Claude Code / Codex / Shell Daemon），提供**毫秒级流式输出转发、断网重连补发（Ring Buffer）、高低水位反压防 OOM、多实例两跳精准路由、并发订阅竞态根治与优雅停机**。
+RelayGate 连接手机、Web 控制台与远端 Agent 执行设备。用户可以在电脑发起长任务，目标是在离开电脑后从手机查看进度、接收完成通知，再向原会话发送下一步指令。Codex 与 Antigravity 的桌面原会话已分别完成本机读写验证，手机端完整接续仍在开发计划中。
+
+网关以 Netty 处理双向长连接，通过可切换的消息总线支持单实例转发与 Kafka 集群路由，使用 Redis 维护路由和近期事件，MySQL 在控制面负责归属与历史归档。详见[产品定位与技术研究方向](docs/PRODUCT.md)和[项目状态](docs/PROJECT_STATUS.md)。
 
 ## 核心架构特性
 
@@ -12,16 +14,13 @@ RelayGate 是一个**纯管道（Pure Pipe）式实时消息传输基础设施**
 - **多实例两跳精准路由 & 竞态根治**：Redis `SETNX + TTL` 续租槽位认领 + Kafka 总线/实例 Topic 两跳精准路由消除 $O(N)$ 广播；连接级引用 Set（`instanceId::connectorId`）+ `{channel}` Hash Tag + 双 Key Lua 脚本 + 原子 `SubscriptionRegistry.compute` 彻底根治并发“一订一退”路由误删丢消息。
 - **Prometheus 全链路可观测性**：内置端到端延迟直方图（`relaygate.delivery.latency`）、两跳耗时拆分（`hop1`/`hop2`）、入出站帧大小分桶、补发/超窗计数与 Netty Pooled Direct Memory 指标，配套 [PromQL 查询清单](deploy/promql-queries.md)。
 
-## M3 真实 3 节点集群实测结论摘要
+## 实验记录与适用范围
 
-以下数据均在本地真实 3 节点 Docker 集群（`3 × Gateway + Kafka 3.8 KRaft + Redis 7 + MySQL 8 + Control + Prometheus`）实测产出，完整原始数据与分析见 [docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md)：
+[早期三实例实验](docs/BENCHMARK_REPORT.md)覆盖路由对照、并发订退、慢连接补发和停机演练。[跨节点流式实验](docs/AGENT_INFRA_RESULTS.md)进一步拆分了消费等待、位点提交和批量重连耗时。均为本机实验。
 
-| 对照实验 | 基线 / 故障组 | RelayGate 生产实现 | 量化收益 |
-| :--- | :--- | :--- | :--- |
-| **实验 1：广播 vs 两跳路由**（60 频道 / 6,000 消息） | 投递消费 18,000 帧，有效投递比 33.33%，无效空转 66.67%，P50 174.0ms | 投递消费 **6,000 帧**，有效投递比 **100.00%**，无效空转 **0.00%**，P50 **156.7ms**（Hop-1/Hop-2 P95 **7.7ms / 4.5ms**） | 投递阶段 Kafka 消费 **-66.7%**，有效投递比 **3.0×**，P50 延迟 **-9.9%** |
-| **实验 2：高并发“一订一退”竞态**（16 组 × 80 轮 = 1,280 次并发互换） | 朴素 `check-local + SREM` 命中 **500 次**竞态（**39.06%** 静默丢消息） | 双 Key Lua + 原子本地索引 **0 命中（0.00% 丢失）**，断连后 Redis 路由 **0 残留** | 静默丢消息率 **39.06% → 0.00%** |
-| **实验 3：慢消费者反压与补发**（TCP 停读灌入 800×45KB = 35.2 MiB） | 无反压将引发 Netty 堆外内存暴涨/OOM | 安全反压丢弃 **556 帧**，Netty Direct Memory 稳态 **12→16 MiB**，同节点健康连接 **160/160（100%）**，重连补齐 **800/800 严格有序** | 零泄漏/零 OOM，重连 **100%** 无损续传 |
-| **实验 4：优雅停机 vs SIGKILL**（持续推流中停 `gateway-2`） | `SIGKILL`：0/10 收到 `RECONNECT`，槽位等待 **25.0s** TTL，上行丢 **9 帧**，下游窗口丢 **600 帧** | `SIGTERM` 优雅停机：**10/10** 收到 `RECONNECT`，P99 **309ms** 迁移，槽位 **4.6s** Lua 释放，上行在途 **0 丢失**，下游窗口仅 **5 帧** | 槽位回收 **快 5.5×**，上行在途 **0 丢失**，下游扰动 **-99.2%** |
+- 路由对照中，每个频道只有一个订阅实例。投递阶段的消费量不包含第一跳路由消费和转发写入。并发订退的命中率只描述特定交错下的竞态复现。
+- 慢连接实验验证了单次窗口内重放。早期报告的直接内存数字与本机保留的 `scripts/results/exp3-backpressure.json` 有出入，该文件的 Netty 采样值从 32 MiB 到峰值 36 MiB，无法据此判断长期泄漏。
+- 优雅停机缩短了实例槽位回收时间。客户端中断时长和最终消息缺口需要独立核验。300 路跨节点压测的多轮尾延迟仍有明显波动。
 
 ## 模块结构
 

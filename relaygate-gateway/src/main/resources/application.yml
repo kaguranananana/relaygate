@@ -46,6 +46,10 @@ relaygate:
     route-key-prefix: "rg:route:"
     seq-key-prefix: "rg:seq:"
     early-ack: false
+    ack-mode: MANUAL
+    async-acks: true
+    sync-commits: true
+    poll-timeout-while-paused-millis: 5
   control:
     base-url: ""
     acl-enforced: false

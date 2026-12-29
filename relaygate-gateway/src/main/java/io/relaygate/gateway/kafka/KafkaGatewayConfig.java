@@ -31,10 +31,12 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.core.MicrometerConsumerListener;
 import org.springframework.kafka.listener.AcknowledgingMessageListener;
 import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.listener.ContainerProperties;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -54,7 +56,7 @@ public class KafkaGatewayConfig {
         config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
         config.put(ProducerConfig.ACKS_CONFIG, "all");
         config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
-        config.put(ProducerConfig.LINGER_MS_CONFIG, 2);
+        config.put(ProducerConfig.LINGER_MS_CONFIG, properties.getKafka().getProducerLingerMs());
         return new KafkaTemplate<>(new DefaultKafkaProducerFactory<>(config));
     }
 
@@ -138,7 +140,7 @@ public class KafkaGatewayConfig {
                 routeRegistry, slotClaimer, instanceTopicPublisher, seqGenerator,
                 routeAffinityExecutor, codec, kafka.isEarlyAck(), meterRegistry, metrics);
         ConcurrentMessageListenerContainer<String, String> container =
-                buildContainer(kafka.getBootstrapServers(), kafka.getBusTopic(), kafka.getBusRouterGroup(), listener);
+                buildContainer(kafka, kafka.getBusTopic(), kafka.getBusRouterGroup(), listener, meterRegistry);
         slotClaimer.addLeaseLostListener(container::stop);
         return container;
     }
@@ -162,7 +164,7 @@ public class KafkaGatewayConfig {
                 messageRouter, subscriptionRegistry, routeRegistry,
                 deliveryAffinityExecutor, codec, kafka.isEarlyAck(), meterRegistry, metrics);
         ConcurrentMessageListenerContainer<String, String> container =
-                buildContainer(kafka.getBootstrapServers(), topic, groupId, listener);
+                buildContainer(kafka, topic, groupId, listener, meterRegistry);
         // Fence Hop-2 immediately upon permanent slot lease loss so replacement node owns all partitions.
         slotClaimer.addLeaseLostListener(container::stop);
         return container;
@@ -180,30 +182,42 @@ public class KafkaGatewayConfig {
         String groupId = kafka.getBroadcastGroupPrefix() + properties.getInstanceId();
         BroadcastBusConsumer listener = new BroadcastBusConsumer(
                 messageRouter, deliveryAffinityExecutor, codec, kafka.isEarlyAck(), meterRegistry);
-        return buildContainer(kafka.getBootstrapServers(), kafka.getBusTopic(), groupId, listener);
+        return buildContainer(kafka, kafka.getBusTopic(), groupId, listener, meterRegistry);
     }
 
     private ConcurrentMessageListenerContainer<String, String> buildContainer(
-            String bootstrapServers,
+            KafkaRoutingProperties kafka,
             String topic,
             String groupId,
-            AcknowledgingMessageListener<String, String> listener) {
+            AcknowledgingMessageListener<String, String> listener,
+            MeterRegistry meterRegistry) {
         Map<String, Object> props = new HashMap<>();
-        props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
+        props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers());
         props.put(ConsumerConfig.GROUP_ID_CONFIG, groupId);
         props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
         props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
         props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
         props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        props.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, kafka.getConsumerMaxPollRecords());
+        props.put(ConsumerConfig.FETCH_MIN_BYTES_CONFIG, kafka.getConsumerFetchMinBytes());
+        props.put(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, kafka.getConsumerFetchMaxWaitMs());
 
         ContainerProperties containerProps = new ContainerProperties(topic);
-        containerProps.setAckMode(ContainerProperties.AckMode.MANUAL_IMMEDIATE);
-        containerProps.setAsyncAcks(true);
+        ContainerProperties.AckMode ackMode = ContainerProperties.AckMode.valueOf(kafka.getAckMode().toUpperCase());
+        containerProps.setAckMode(ackMode);
+        containerProps.setAsyncAcks(kafka.isAsyncAcks());
+        containerProps.setAckCount(kafka.getAckCount());
+        containerProps.setAckTime(kafka.getAckTimeMillis());
+        containerProps.setSyncCommits(kafka.isSyncCommits());
+        containerProps.setPollTimeout(kafka.getPollTimeoutMillis());
+        containerProps.setPollTimeoutWhilePaused(Duration.ofMillis(kafka.getPollTimeoutWhilePausedMillis()));
         containerProps.setMessageListener(listener);
 
+        DefaultKafkaConsumerFactory<String, String> factory = new DefaultKafkaConsumerFactory<>(props);
+        factory.addListener(new MicrometerConsumerListener<>(meterRegistry));
         ConcurrentMessageListenerContainer<String, String> container =
-                new ConcurrentMessageListenerContainer<>(new DefaultKafkaConsumerFactory<>(props), containerProps);
-        container.setConcurrency(1);
+                new ConcurrentMessageListenerContainer<>(factory, containerProps);
+        container.setConcurrency(kafka.getConsumerConcurrency());
         container.setAutoStartup(true);
         return container;
     }

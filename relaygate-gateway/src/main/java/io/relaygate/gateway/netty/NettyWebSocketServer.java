@@ -6,6 +6,8 @@ import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
+import io.netty.util.concurrent.EventExecutor;
+import io.netty.util.concurrent.SingleThreadEventExecutor;
 import io.relaygate.gateway.auth.JwtTokenService;
 import io.relaygate.gateway.buffer.RingBufferService;
 import io.relaygate.gateway.config.GatewayProperties;
@@ -156,6 +158,20 @@ public class NettyWebSocketServer implements SmartLifecycle {
 
     public int boundPort() {
         return boundPort;
+    }
+
+    public long workerEventLoopPendingTasks() {
+        EventLoopGroup group = workerGroup;
+        if (group == null) {
+            return 0L;
+        }
+        long total = 0L;
+        for (EventExecutor executor : group) {
+            if (executor instanceof SingleThreadEventExecutor single) {
+                total += single.pendingTasks();
+            }
+        }
+        return total;
     }
 
     private void shutdownGroups() {

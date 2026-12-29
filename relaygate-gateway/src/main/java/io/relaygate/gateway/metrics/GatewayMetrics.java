@@ -19,6 +19,15 @@ public class GatewayMetrics {
     private final Timer deliveryLatency;
     private final Timer hop1Latency;
     private final Timer hop2Latency;
+    private final Timer hop1ConsumeWait;
+    private final Timer hop1QueueWait;
+    private final Timer hop1RouteLookup;
+    private final Timer hop1SeqGen;
+    private final Timer hop1ForwardWait;
+    private final Timer hop2ConsumeWait;
+    private final Timer hop2QueueWait;
+    private final Timer redisAppendLatency;
+    private final Timer nettyWriteCompletion;
     private final DistributionSummary inboundFrameSize;
     private final DistributionSummary outboundFrameSize;
     private final Counter replayTotal;
@@ -72,6 +81,25 @@ public class GatewayMetrics {
                         Duration.ofMillis(250))
                 .register(registry);
 
+        this.hop1ConsumeWait = buildStageTimer(registry, "relaygate.kafka.hop1.consume_wait",
+                "Kafka Hop-1 broker record timestamp to consumer onMessage wait");
+        this.hop1QueueWait = buildStageTimer(registry, "relaygate.kafka.hop1.queue_wait",
+                "Kafka Hop-1 onMessage to routeAffinityExecutor start wait");
+        this.hop1RouteLookup = buildStageTimer(registry, "relaygate.kafka.hop1.route_lookup",
+                "Redis route lookup duration inside Hop-1");
+        this.hop1SeqGen = buildStageTimer(registry, "relaygate.kafka.hop1.seq_gen",
+                "Redis per-channel sequence generation duration inside Hop-1");
+        this.hop1ForwardWait = buildStageTimer(registry, "relaygate.kafka.hop1.forward_wait",
+                "Hop-1 Kafka instance-topic producer send completion wait");
+        this.hop2ConsumeWait = buildStageTimer(registry, "relaygate.kafka.hop2.consume_wait",
+                "Kafka Hop-2 broker record timestamp to consumer onMessage wait");
+        this.hop2QueueWait = buildStageTimer(registry, "relaygate.kafka.hop2.queue_wait",
+                "Kafka Hop-2 onMessage to deliveryAffinityExecutor start wait");
+        this.redisAppendLatency = buildStageTimer(registry, "relaygate.redis.ringbuffer.append",
+                "Redis RingBuffer Lua append duration");
+        this.nettyWriteCompletion = buildStageTimer(registry, "relaygate.netty.write_completion",
+                "Netty writeAndFlush to ChannelFuture completion duration");
+
         this.inboundFrameSize = buildFrameSizeSummary(registry, "inbound");
         this.outboundFrameSize = buildFrameSizeSummary(registry, "outbound");
 
@@ -101,6 +129,24 @@ public class GatewayMetrics {
                 .register(registry);
     }
 
+    private static Timer buildStageTimer(MeterRegistry registry, String name, String description) {
+        return Timer.builder(name)
+                .description(description)
+                .serviceLevelObjectives(
+                        Duration.ofNanos(500_000),
+                        Duration.ofMillis(1),
+                        Duration.ofMillis(2),
+                        Duration.ofMillis(5),
+                        Duration.ofMillis(10),
+                        Duration.ofMillis(25),
+                        Duration.ofMillis(50),
+                        Duration.ofMillis(100),
+                        Duration.ofMillis(250),
+                        Duration.ofMillis(500),
+                        Duration.ofSeconds(1))
+                .register(registry);
+    }
+
     private static DistributionSummary buildFrameSizeSummary(MeterRegistry registry, String direction) {
         return DistributionSummary.builder("relaygate.frame.size.bytes")
                 .description("WebSocket text frame payload size in UTF-8 bytes")
@@ -120,6 +166,42 @@ public class GatewayMetrics {
 
     public void recordHop2LatencyNanos(long latencyNanos) {
         hop2Latency.record(Math.max(0L, latencyNanos), TimeUnit.NANOSECONDS);
+    }
+
+    public void recordHop1ConsumeWaitMillis(long waitMs) {
+        hop1ConsumeWait.record(Math.max(0L, waitMs), TimeUnit.MILLISECONDS);
+    }
+
+    public void recordHop1QueueWaitNanos(long waitNanos) {
+        hop1QueueWait.record(Math.max(0L, waitNanos), TimeUnit.NANOSECONDS);
+    }
+
+    public void recordHop1RouteLookupNanos(long nanos) {
+        hop1RouteLookup.record(Math.max(0L, nanos), TimeUnit.NANOSECONDS);
+    }
+
+    public void recordHop1SeqGenNanos(long nanos) {
+        hop1SeqGen.record(Math.max(0L, nanos), TimeUnit.NANOSECONDS);
+    }
+
+    public void recordHop1ForwardWaitNanos(long nanos) {
+        hop1ForwardWait.record(Math.max(0L, nanos), TimeUnit.NANOSECONDS);
+    }
+
+    public void recordHop2ConsumeWaitMillis(long waitMs) {
+        hop2ConsumeWait.record(Math.max(0L, waitMs), TimeUnit.MILLISECONDS);
+    }
+
+    public void recordHop2QueueWaitNanos(long waitNanos) {
+        hop2QueueWait.record(Math.max(0L, waitNanos), TimeUnit.NANOSECONDS);
+    }
+
+    public void recordRedisAppendNanos(long nanos) {
+        redisAppendLatency.record(Math.max(0L, nanos), TimeUnit.NANOSECONDS);
+    }
+
+    public void recordNettyWriteCompletionNanos(long nanos) {
+        nettyWriteCompletion.record(Math.max(0L, nanos), TimeUnit.NANOSECONDS);
     }
 
     public void recordInboundFrameSize(int bytes) {

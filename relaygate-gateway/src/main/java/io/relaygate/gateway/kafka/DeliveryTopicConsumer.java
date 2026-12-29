@@ -59,6 +59,10 @@ public class DeliveryTopicConsumer implements AcknowledgingMessageListener<Strin
     @Override
     public void onMessage(ConsumerRecord<String, String> record, Acknowledgment ack) {
         long startNanos = System.nanoTime();
+        long onMessageMs = System.currentTimeMillis();
+        if (record.timestamp() > 0L) {
+            metrics.recordHop2ConsumeWaitMillis(onMessageMs - record.timestamp());
+        }
         WSEnvelope envelope;
         try {
             envelope = codec.decode(record.value());
@@ -72,7 +76,10 @@ public class DeliveryTopicConsumer implements AcknowledgingMessageListener<Strin
             ackSafely(ack);
         }
         String affinityKey = envelope.getChannel() != null ? envelope.getChannel() : String.valueOf(record.partition());
-        deliveryAffinityExecutor.execute(affinityKey, () -> deliver(envelope, ack, startNanos));
+        deliveryAffinityExecutor.execute(affinityKey, () -> {
+            metrics.recordHop2QueueWaitNanos(System.nanoTime() - startNanos);
+            deliver(envelope, ack, startNanos);
+        });
     }
 
     void deliver(WSEnvelope envelope, Acknowledgment ack) {

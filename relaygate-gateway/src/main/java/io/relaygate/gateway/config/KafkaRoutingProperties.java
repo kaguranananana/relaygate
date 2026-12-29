@@ -21,6 +21,18 @@ public class KafkaRoutingProperties {
     private String routeKeyPrefix = "rg:route:";
     private String seqKeyPrefix = "rg:seq:";
     private boolean earlyAck = false;
+    private String ackMode = "MANUAL";
+    private boolean asyncAcks = true;
+    private int ackCount = 50;
+    private long ackTimeMillis = 100;
+    private boolean syncCommits = true;
+    private int producerLingerMs = 2;
+    private int consumerConcurrency = 1;
+    private long pollTimeoutMillis = 5000;
+    private long pollTimeoutWhilePausedMillis = 5;
+    private int consumerMaxPollRecords = 500;
+    private int consumerFetchMinBytes = 1;
+    private int consumerFetchMaxWaitMs = 500;
 
     public String getBootstrapServers() {
         return bootstrapServers;
@@ -124,5 +136,103 @@ public class KafkaRoutingProperties {
 
     public void setEarlyAck(boolean earlyAck) {
         this.earlyAck = earlyAck;
+    }
+
+    public String getAckMode() {
+        return ackMode;
+    }
+
+    public void setAckMode(String ackMode) {
+        if (ackMode != null && !ackMode.isBlank()) {
+            this.ackMode = ackMode.trim();
+        }
+    }
+
+    public boolean isAsyncAcks() {
+        return asyncAcks;
+    }
+
+    public void setAsyncAcks(boolean asyncAcks) {
+        this.asyncAcks = asyncAcks;
+    }
+
+    public int getAckCount() {
+        return ackCount;
+    }
+
+    public void setAckCount(int ackCount) {
+        this.ackCount = ackCount;
+    }
+
+    public long getAckTimeMillis() {
+        return ackTimeMillis;
+    }
+
+    public void setAckTimeMillis(long ackTimeMillis) {
+        this.ackTimeMillis = ackTimeMillis;
+    }
+
+    public boolean isSyncCommits() {
+        return syncCommits;
+    }
+
+    public void setSyncCommits(boolean syncCommits) {
+        this.syncCommits = syncCommits;
+    }
+
+    public int getProducerLingerMs() {
+        return producerLingerMs;
+    }
+
+    public void setProducerLingerMs(int producerLingerMs) {
+        this.producerLingerMs = producerLingerMs;
+    }
+
+    public int getConsumerConcurrency() {
+        return consumerConcurrency;
+    }
+
+    public void setConsumerConcurrency(int consumerConcurrency) {
+        this.consumerConcurrency = Math.max(1, consumerConcurrency);
+    }
+
+    public long getPollTimeoutMillis() {
+        return pollTimeoutMillis;
+    }
+
+    public void setPollTimeoutMillis(long pollTimeoutMillis) {
+        this.pollTimeoutMillis = Math.max(10L, pollTimeoutMillis);
+    }
+
+    public long getPollTimeoutWhilePausedMillis() {
+        return pollTimeoutWhilePausedMillis;
+    }
+
+    public void setPollTimeoutWhilePausedMillis(long pollTimeoutWhilePausedMillis) {
+        this.pollTimeoutWhilePausedMillis = Math.max(1L, pollTimeoutWhilePausedMillis);
+    }
+
+    public int getConsumerMaxPollRecords() {
+        return consumerMaxPollRecords;
+    }
+
+    public void setConsumerMaxPollRecords(int consumerMaxPollRecords) {
+        this.consumerMaxPollRecords = Math.max(1, consumerMaxPollRecords);
+    }
+
+    public int getConsumerFetchMinBytes() {
+        return consumerFetchMinBytes;
+    }
+
+    public void setConsumerFetchMinBytes(int consumerFetchMinBytes) {
+        this.consumerFetchMinBytes = Math.max(1, consumerFetchMinBytes);
+    }
+
+    public int getConsumerFetchMaxWaitMs() {
+        return consumerFetchMaxWaitMs;
+    }
+
+    public void setConsumerFetchMaxWaitMs(int consumerFetchMaxWaitMs) {
+        this.consumerFetchMaxWaitMs = Math.max(1, consumerFetchMaxWaitMs);
     }
 }

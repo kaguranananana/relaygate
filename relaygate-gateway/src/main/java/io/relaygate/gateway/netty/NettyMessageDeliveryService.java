@@ -2,6 +2,7 @@ package io.relaygate.gateway.netty;
 
 import io.netty.buffer.ByteBufUtil;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.relaygate.gateway.core.MessageDeliveryService;
 import io.relaygate.gateway.metrics.GatewayMetrics;
@@ -42,8 +43,12 @@ public class NettyMessageDeliveryService implements MessageDeliveryService {
             if (channelOpt.isEmpty()) {
                 continue;
             }
-            if (ChannelWriteSupport.writeIfWritable(channelOpt.get(), new TextWebSocketFrame(encoded), "delivery")) {
+            long writeStart = System.nanoTime();
+            ChannelFuture future = ChannelWriteSupport.writeIfWritableWithFuture(
+                    channelOpt.get(), new TextWebSocketFrame(encoded), "delivery");
+            if (future != null) {
                 metrics.recordOutboundFrameSize(frameBytes);
+                future.addListener(ignored -> metrics.recordNettyWriteCompletionNanos(System.nanoTime() - writeStart));
                 delivered++;
             }
         }

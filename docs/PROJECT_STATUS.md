@@ -1,6 +1,10 @@
 # RelayGate 项目状态
 
-最后更新：2026-12-28 | 当前分支：`main` | 最新基准：`M4 完成`
+最后更新：2026-12-29 | 当前分支：`main` | 已提交基准：`M4 完成`
+
+**先读[产品定位与技术研究方向](PRODUCT.md)。** 自用按[原会话接续交接](HANDOFF.md)打通手机与电脑；技术研究优先复现 Kafka 跨节点尾延迟波动，继续验证 Netty 反压、Redis 路由一致性和 MySQL 归档恢复。
+
+已在本机实测 Codex 和 Antigravity 桌面原会话的读取与续问，手机端集成尚未开始。[实验记录](DESKTOP_OBSERVATION.md)与[早期三阶段报告](AGENT_INFRA_RESULTS.md)覆盖不同范围，工作区仍有未提交实现。
 
 ## 已完成与实测验证
 

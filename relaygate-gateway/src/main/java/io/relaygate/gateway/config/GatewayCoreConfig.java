@@ -71,7 +71,11 @@ public class GatewayCoreConfig {
         ConnectionRegistry registry = new ConnectionRegistry();
         Gauge.builder("relaygate.connections.active", registry, ConnectionRegistry::activeConnectionCount)
                 .register(meterRegistry);
+        Gauge.builder("relaygate.outbound.accepted", ChannelWriteSupport::acceptedTotal)
+                .register(meterRegistry);
         Gauge.builder("relaygate.outbound.backpressure.dropped", ChannelWriteSupport::backpressureDroppedTotal)
+                .register(meterRegistry);
+        Gauge.builder("relaygate.outbound.inactive.dropped", ChannelWriteSupport::inactiveDroppedTotal)
                 .register(meterRegistry);
         return registry;
     }
@@ -126,23 +130,27 @@ public class GatewayCoreConfig {
     }
 
     @Bean(destroyMethod = "close")
-    public ChannelAffinityExecutor lifecycleAffinityExecutor(GatewayProperties properties) {
-        return new ChannelAffinityExecutor(
+    public ChannelAffinityExecutor lifecycleAffinityExecutor(GatewayProperties properties, MeterRegistry meterRegistry) {
+        ChannelAffinityExecutor executor = new ChannelAffinityExecutor(
                 "rg-lifecycle",
                 properties.getExecutor().getDeliveryStripes(),
                 properties.getExecutor().getStripeQueueCapacity());
+        Gauge.builder("relaygate.executor.lifecycle.queued", executor, ChannelAffinityExecutor::totalQueuedTasks)
+                .register(meterRegistry);
+        return executor;
     }
 
     @Bean
     public RingBufferService ringBufferService(GatewayProperties properties,
                                                ObjectProvider<StringRedisTemplate> redisTemplateProvider,
-                                               ObjectMapper objectMapper) {
+                                               ObjectMapper objectMapper,
+                                               GatewayMetrics metrics) {
         if ("redis".equalsIgnoreCase(properties.getRingBuffer().getStorage())) {
             StringRedisTemplate redisTemplate = redisTemplateProvider.getIfAvailable();
             if (redisTemplate == null) {
                 throw new IllegalStateException("relaygate.ring-buffer.storage=redis requires StringRedisTemplate");
             }
-            return new RedisRingBufferService(redisTemplate, objectMapper, properties.getRingBuffer());
+            return new RedisRingBufferService(redisTemplate, objectMapper, properties.getRingBuffer(), metrics);
         }
         return new InMemoryRingBufferService(properties.getRingBuffer().getMaxRecordsPerChannel());
     }
@@ -214,9 +222,13 @@ public class GatewayCoreConfig {
             @Qualifier("lifecycleAffinityExecutor") ChannelAffinityExecutor lifecycleAffinityExecutor,
             WSEnvelopeCodec codec,
             JwtTokenService jwtTokenService,
-            GatewayMetrics metrics) {
-        return new NettyWebSocketServer(properties, connectionRegistry, sessionService,
+            GatewayMetrics metrics,
+            MeterRegistry meterRegistry) {
+        NettyWebSocketServer server = new NettyWebSocketServer(properties, connectionRegistry, sessionService,
                 ringBufferService, ackTracker, messageBus, lifecycleAffinityExecutor, codec, jwtTokenService, metrics);
+        Gauge.builder("relaygate.netty.eventloop.pending_tasks", server, NettyWebSocketServer::workerEventLoopPendingTasks)
+                .register(meterRegistry);
+        return server;
     }
 
     @Bean
