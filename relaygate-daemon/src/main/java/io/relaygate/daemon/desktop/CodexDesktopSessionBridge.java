@@ -52,19 +52,18 @@ public final class CodexDesktopSessionBridge implements DesktopSessionBridge {
     @Override
     public List<DiscoveredDesktopSession> discover(ProjectAuthorization auth, SessionBindingStore bindingStore) {
         Map<String, DiscoveredDesktopSession> found = new LinkedHashMap<>();
-        for (Path root : auth.authorizedRoots()) {
-            JsonNode resp = transport.listThreads(root.toString());
-            JsonNode arr = extractThreadArray(resp);
-            if (arr == null) {
-                continue;
-            }
+        // Query without an exact cwd filter because codex app-server matches cwd strictly by equality,
+        // which misses threads located in subdirectories of an authorized parent root.
+        // Enforce strict recursive project-root authorization client-side via auth.isAuthorized(cwd).
+        JsonNode resp = transport.listThreads(null);
+        JsonNode arr = extractThreadArray(resp);
+        if (arr != null) {
             for (JsonNode t : arr) {
                 String threadId = firstNonBlank(t.path("id").asText(null), t.path("threadId").asText(null));
                 String cwd = firstNonBlank(t.path("cwd").asText(null), t.path("projectRoot").asText(null));
                 if (threadId == null || cwd == null) {
                     continue;
                 }
-                // Strict client-side project whitelist check even if server ignores cwd filter
                 if (!auth.isAuthorized(cwd)) {
                     continue;
                 }
@@ -89,7 +88,9 @@ public final class CodexDesktopSessionBridge implements DesktopSessionBridge {
                 ));
             }
         }
-        return new ArrayList<>(found.values());
+        List<DiscoveredDesktopSession> result = new ArrayList<>(found.values());
+        result.sort((a, b) -> Long.compare(b.updatedAtMs(), a.updatedAtMs()));
+        return result;
     }
 
     @Override

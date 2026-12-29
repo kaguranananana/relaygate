@@ -91,7 +91,7 @@ public final class StdioCodexDesktopTransport implements CodexDesktopTransport {
     public JsonNode listThreads(String cwd) {
         JsonRpcStdioClient rpc = ensureClient();
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("limit", 50);
+        params.put("limit", 100);
         if (cwd != null && !cwd.isBlank()) {
             params.put("cwd", cwd);
         }

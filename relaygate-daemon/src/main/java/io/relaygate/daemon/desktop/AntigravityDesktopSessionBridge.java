@@ -110,40 +110,50 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
         if (brainDir == null || !Files.isDirectory(brainDir)) {
             return List.of();
         }
-        List<DiscoveredDesktopSession> out = new ArrayList<>();
+        record Candidate(Path dir, Path transcript, long updatedAt) {}
+        List<Candidate> candidates = new ArrayList<>();
         try (Stream<Path> dirs = Files.list(brainDir)) {
             for (Path dir : dirs.filter(Files::isDirectory).toList()) {
-                String conversationId = dir.getFileName().toString();
                 Optional<Path> transcriptOpt = locateTranscript(dir);
-                if (transcriptOpt.isEmpty()) {
-                    continue;
+                if (transcriptOpt.isPresent()) {
+                    candidates.add(new Candidate(dir, transcriptOpt.get(), safeLastModified(transcriptOpt.get())));
                 }
-                Optional<SessionBinding> existing = bindingStore.findByNative(SessionSource.ANTIGRAVITY_DESKTOP, conversationId);
-                String projectRoot = resolveProjectRoot(dir, transcriptOpt.get())
-                        .orElse(existing.map(SessionBinding::projectRoot).orElse(null));
-                // Strict default-deny: never expose conversations whose projectRoot is unknown or unauthorized.
-                if (projectRoot == null || !auth.isAuthorized(projectRoot)) {
-                    continue;
-                }
-                long updatedAt = safeLastModified(transcriptOpt.get());
-                DesktopContentSanitizer.SanitizedHistory history = parseTranscript(transcriptOpt.get(), conversationId, null);
-                String title = resolveDisplayTitle(dir, history, existing.map(SessionBinding::displayTitle).orElse(conversationId));
-                String status = history.turns().isEmpty()
-                        ? "idle"
-                        : history.turns().get(history.turns().size() - 1).status();
-                out.add(new DiscoveredDesktopSession(
-                        SessionSource.ANTIGRAVITY_DESKTOP,
-                        conversationId,
-                        ProjectAuthorization.canonicalize(Path.of(projectRoot)).toString(),
-                        DesktopContentSanitizer.sanitizeText(title, 120),
-                        status,
-                        updatedAt,
-                        SessionBinding.defaultCapabilities(SessionSource.ANTIGRAVITY_DESKTOP),
-                        existing.isPresent(),
-                        existing.map(SessionBinding::relaygateSessionId).orElse(null)
-                ));
             }
         } catch (IOException ignored) {
+            return List.of();
+        }
+        candidates.sort((a, b) -> Long.compare(b.updatedAt(), a.updatedAt()));
+        List<DiscoveredDesktopSession> out = new ArrayList<>();
+        int scanned = 0;
+        for (Candidate c : candidates) {
+            if (scanned >= 40 || out.size() >= 25) {
+                break;
+            }
+            scanned++;
+            String conversationId = c.dir().getFileName().toString();
+            Optional<SessionBinding> existing = bindingStore.findByNative(SessionSource.ANTIGRAVITY_DESKTOP, conversationId);
+            String projectRoot = resolveProjectRoot(c.dir(), c.transcript(), auth)
+                    .orElse(existing.map(SessionBinding::projectRoot).orElse(null));
+            // Strict default-deny: never expose conversations whose projectRoot is unknown or unauthorized.
+            if (projectRoot == null || !auth.isAuthorized(projectRoot)) {
+                continue;
+            }
+            DesktopContentSanitizer.SanitizedHistory history = parseTranscript(c.transcript(), conversationId, null);
+            String title = resolveDisplayTitle(c.dir(), history, existing.map(SessionBinding::displayTitle).orElse(conversationId));
+            String status = history.turns().isEmpty()
+                    ? "idle"
+                    : history.turns().get(history.turns().size() - 1).status();
+            out.add(new DiscoveredDesktopSession(
+                    SessionSource.ANTIGRAVITY_DESKTOP,
+                    conversationId,
+                    ProjectAuthorization.canonicalize(Path.of(projectRoot)).toString(),
+                    DesktopContentSanitizer.sanitizeText(title, 120),
+                    status,
+                    c.updatedAt(),
+                    SessionBinding.defaultCapabilities(SessionSource.ANTIGRAVITY_DESKTOP),
+                    existing.isPresent(),
+                    existing.map(SessionBinding::relaygateSessionId).orElse(null)
+            ));
         }
         return out;
     }
@@ -490,7 +500,7 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
             }
 
             if ("USER_INPUT".equals(type) || "USER".equals(type) || "USER_MESSAGE".equals(type)) {
-                String txt = DesktopContentSanitizer.extractVisibleText(ev);
+                String txt = stripAntigravityPromptEnvelope(DesktopContentSanitizer.extractVisibleText(ev));
                 if (!txt.isEmpty()) {
                     messages.add(new DesktopContentSanitizer.SanitizedMessage("user", DesktopContentSanitizer.sanitizeText(txt)));
                 }
@@ -600,7 +610,7 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
         return Optional.empty();
     }
 
-    private Optional<String> resolveProjectRoot(Path conversationDir, Path transcript) {
+    private Optional<String> resolveProjectRoot(Path conversationDir, Path transcript, ProjectAuthorization auth) {
         for (String metaName : List.of("metadata.json", "conversation.json")) {
             Path metaFile = conversationDir.resolve(metaName);
             if (Files.isRegularFile(metaFile)) {
@@ -620,7 +630,8 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
             }
         }
         try (Stream<String> lines = Files.lines(transcript, StandardCharsets.UTF_8)) {
-            for (String line : lines.limit(10).toList()) {
+            List<String> sample = lines.limit(80).toList();
+            for (String line : sample) {
                 try {
                     JsonNode node = mapper.readTree(line);
                     String found = firstNonBlank(
@@ -635,9 +646,60 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
                 } catch (Exception ignored) {
                 }
             }
+            // Fallback for real Antigravity transcripts that omit top-level cwd/metadata.json:
+            // match referenced absolute paths strictly inside authorized roots only (still default-deny!).
+            if (auth != null) {
+                for (Path root : auth.authorizedRoots()) {
+                    String rootPrefix = root.toString();
+                    String prefixWithSep = rootPrefix.endsWith("/") ? rootPrefix : rootPrefix + "/";
+                    for (String line : sample) {
+                        int idx = line.indexOf(prefixWithSep);
+                        if (idx < 0) {
+                            continue;
+                        }
+                        int end = idx + prefixWithSep.length();
+                        while (end < line.length()) {
+                            char c = line.charAt(end);
+                            if (c == '"' || c == '\'' || c == '\\' || c == '\n' || c == '\r' || c == ' ' || c == ')' || c == ']' || c == '}') {
+                                break;
+                            }
+                            end++;
+                        }
+                        String rawPath = line.substring(idx, end);
+                        try {
+                            Path matched = Path.of(rawPath);
+                            Path candidate = Files.isDirectory(matched) ? matched : matched.getParent();
+                            // Walk up to nearest git repo root inside authorized root for a clean project path
+                            Path cur = candidate;
+                            while (cur != null && cur.startsWith(root)) {
+                                if (Files.exists(cur.resolve(".git"))) {
+                                    return Optional.of(cur.toString());
+                                }
+                                cur = cur.getParent();
+                            }
+                            if (candidate != null && auth.isAuthorized(candidate.toString())) {
+                                return Optional.of(candidate.toString());
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
         } catch (IOException ignored) {
         }
         return Optional.empty();
+    }
+
+    private static String stripAntigravityPromptEnvelope(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        int startTag = raw.indexOf("<USER_REQUEST>");
+        int endTag = raw.indexOf("</USER_REQUEST>");
+        if (startTag >= 0 && endTag > startTag) {
+            return raw.substring(startTag + "<USER_REQUEST>".length(), endTag).trim();
+        }
+        return raw;
     }
 
     private String resolveDisplayTitle(Path conversationDir,
