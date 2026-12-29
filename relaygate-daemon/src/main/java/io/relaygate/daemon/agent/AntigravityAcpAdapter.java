@@ -41,11 +41,14 @@ public class AntigravityAcpAdapter implements AgentAdapter {
     private final ObjectMapper mapper;
     private final ApprovalRegistry approvalRegistry;
     private final ConcurrentHashMap<String, SessionState> sessions = new ConcurrentHashMap<>();
+    private volatile List<Map<String, String>> cachedModels = List.of();
+    private volatile long cachedModelsAtMs = 0L;
 
     private static final class SessionState {
         final ChannelName channel;
         final JsonRpcStdioClient client;
         final String sessionId;
+        volatile String activeModel;
         volatile String activeRunId;
         volatile String activeCorrelationId;
         volatile long activeRequestedAtMs;
@@ -87,6 +90,43 @@ public class AntigravityAcpAdapter implements AgentAdapter {
     }
 
     @Override
+    public List<Map<String, String>> listModels() {
+        long now = System.currentTimeMillis();
+        if (!cachedModels.isEmpty() && now - cachedModelsAtMs < 300_000L) {
+            return cachedModels;
+        }
+        try {
+            Process proc = new ProcessBuilder(agyBinary, "models")
+                    .directory(workDir)
+                    .redirectErrorStream(true)
+                    .start();
+            List<Map<String, String>> out = new java.util.ArrayList<>();
+            try (java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(proc.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    int tab = line.indexOf('\t');
+                    if (tab <= 0) continue;
+                    String id = line.substring(0, tab).trim();
+                    String name = line.substring(tab + 1).trim();
+                    if (!id.isBlank() && !name.isBlank()) {
+                        out.add(Map.of("id", id, "name", name));
+                    }
+                }
+            }
+            proc.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            proc.destroyForcibly();
+            if (!out.isEmpty()) {
+                cachedModels = List.copyOf(out);
+                cachedModelsAtMs = now;
+            }
+            return cachedModels;
+        } catch (Exception e) {
+            return cachedModels;
+        }
+    }
+
+    @Override
     public void startTurn(TurnRequest request, EventSink sink) {
         try {
             SessionState state = getOrCreateSession(request, sink);
@@ -102,6 +142,18 @@ public class AntigravityAcpAdapter implements AgentAdapter {
                     Map.of("engine", engine(), "runId", request.runId(),
                             "correlationId", request.correlationId(),
                             "requestAtMs", request.requestedAtMs()));
+
+            if (request.model() != null && !request.model().isBlank()
+                    && !request.model().trim().equals(state.activeModel)) {
+                try {
+                    state.client.requestSync("session/set_model", Map.of(
+                            "sessionId", state.sessionId,
+                            "modelId", request.model().trim()
+                    ), 10);
+                    state.activeModel = request.model().trim();
+                } catch (Exception ignored) {
+                }
+            }
 
             JsonNode result = state.client.requestSync("session/prompt", Map.of(
                     "sessionId", state.sessionId,

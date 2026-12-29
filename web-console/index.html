@@ -773,6 +773,19 @@
       background: var(--accent-soft);
       font-weight: 600;
     }
+    #modelSelect {
+      margin-left: auto;
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 4px 10px;
+      font-size: 12px;
+      color: var(--text-soft);
+      outline: none;
+      max-width: 240px;
+    }
+    #modelSelect:focus { border-color: var(--accent); color: var(--text); }
+    #modelSelect option { background: var(--sidebar); color: var(--text); }
     .composer-box {
       display: flex;
       align-items: flex-end;
@@ -971,6 +984,7 @@
             <button class="mode-pill active" data-engine="codex">Codex</button>
             <button class="mode-pill" data-engine="antigravity">Antigravity</button>
             <button class="mode-pill" data-engine="shell">Shell</button>
+            <select id="modelSelect" aria-label="选择模型"></select>
           </div>
           <div class="composer-box">
             <textarea id="prompt" rows="1" placeholder="输入消息继续对话..."></textarea>
@@ -1013,6 +1027,25 @@
       lastSeq: 0,
       coldFallbackRetries: 0,
       engine: 'codex',
+      modelsByEngine: {
+        codex: [
+          { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' },
+          { id: 'gpt-6.2-astra', name: 'GPT-6.2-Astra' },
+          { id: 'gpt-6.1-sol', name: 'GPT-6.1-Sol' },
+        ],
+        antigravity: [
+          { id: 'gemini-4-neon-high', name: 'Gemini Neon (High)' },
+          { id: 'gemini-4-neon-medium', name: 'Gemini Neon (Medium)' },
+          { id: 'gemini-helium-high', name: 'Gemini Helium (High)' },
+          { id: 'claude-sonnet-5-5-high', name: 'Claude Sonnet 5.5 (High)' },
+          { id: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+        ],
+      },
+      selectedModelByEngine: {
+        codex: 'gpt-6.2-sol',
+        antigravity: 'gemini-4-neon-medium',
+      },
+      modelsRequested: false,
       activeRunId: '',
       activeRunEngine: '',
       activeRunCount: 0,
@@ -1817,8 +1850,45 @@
       } else {
         reloadBtn.style.display = 'none';
         modeBar.classList.add('show');
+        renderModelSelector();
         promptEl.placeholder = state.engine === 'shell' ? '输入 Shell 命令...' : `发送指令给 ${state.engine === 'codex' ? 'Codex' : 'Antigravity'}...`;
       }
+    }
+
+    function renderModelSelector() {
+      const sel = $('modelSelect');
+      if (!sel) return;
+      if (state.engine === 'shell') {
+        sel.style.display = 'none';
+        return;
+      }
+      const list = state.modelsByEngine[state.engine] || [];
+      sel.style.display = list.length ? 'block' : 'none';
+      sel.innerHTML = '';
+      const chosen = state.selectedModelByEngine[state.engine] || (list[0] && list[0].id) || '';
+      for (const m of list) {
+        const opt = document.createElement('option');
+        opt.value = m.id;
+        opt.textContent = m.name || m.id;
+        if (m.id === chosen) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      if (sel.value) state.selectedModelByEngine[state.engine] = sel.value;
+    }
+
+    function sendListModels() {
+      if (!state.ws || state.ws.readyState !== 1 || !state.deviceId || !state.sessionId) return;
+      state.modelsRequested = true;
+      state.ws.send(JSON.stringify({
+        frameType: 'data',
+        id: 'models-' + Date.now(),
+        channel: `daemon:${state.deviceId}`,
+        ackRequired: true,
+        payload: {
+          type: 'list_models',
+          replyChannel: `session:${state.sessionId}`,
+        },
+      }));
     }
 
     async function openConversation(item) {
@@ -1926,6 +1996,21 @@
         const type = payload.type;
         const runId = payload.runId || 'stream';
         const engine = payload.engine || meta?.engine || 'shell';
+
+        if (type === 'models_list' && payload.models) {
+          if (!isCold) {
+            for (const [eng, list] of Object.entries(payload.models)) {
+              if (Array.isArray(list) && list.length) {
+                state.modelsByEngine[eng] = list;
+                if (!state.selectedModelByEngine[eng] || !list.some((x) => x.id === state.selectedModelByEngine[eng])) {
+                  state.selectedModelByEngine[eng] = list[0].id;
+                }
+              }
+            }
+            renderModelSelector();
+          }
+          return;
+        }
 
         if (type === 'desktop_sessions') {
           if (!isCold) {
@@ -2054,7 +2139,11 @@
         if (type === 'exit') {
           const entry = getOrCreateRunCard(runId);
           const code = Number(payload.exitCode ?? 0);
-          finishRunCard(entry, code === 0, code === 0 ? '已完成' : `exit ${code}`);
+          if (payload.errorMessage && !entry.rawText) {
+            entry.rawText = `[错误] ${payload.errorMessage}`;
+            entry.pre.textContent = entry.rawText;
+          }
+          finishRunCard(entry, code === 0, code === 0 ? '已完成' : (payload.errorMessage ? '失败' : `exit ${code}`));
           return;
         }
         if (type === 'error') {
@@ -2259,6 +2348,9 @@
             if (!state.discovered.length && !state.discovering) {
               sendDiscoverDesktop(true);
             }
+            if (!state.modelsRequested) {
+              sendListModels();
+            }
           }
         } else if (frame.frameType === 'data') {
           if (frame.channel && frame.channel !== expectedChannel) return;
@@ -2359,6 +2451,7 @@
         return;
       }
       const runId = 'run-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+      const selectedModel = state.engine === 'shell' ? undefined : (state.selectedModelByEngine[state.engine] || undefined);
       state.ws.send(JSON.stringify({
         frameType: 'data',
         id: 'ui-' + runId,
@@ -2368,6 +2461,7 @@
         payload: {
           type: 'prompt',
           engine: state.engine,
+          model: selectedModel,
           runId,
           sessionChannel: `session:${state.sessionId}`,
           content: text,
@@ -2495,6 +2589,10 @@
       state.engine = btn.dataset.engine;
       document.querySelectorAll('#modeBar .mode-pill').forEach((p) => p.classList.toggle('active', p === btn));
       renderHeaderAndComposer();
+    };
+
+    $('modelSelect').onchange = (e) => {
+      state.selectedModelByEngine[state.engine] = e.target.value;
     };
 
     $('newChatBtn').onclick = async () => {

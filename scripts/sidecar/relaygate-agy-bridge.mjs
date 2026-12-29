@@ -12,6 +12,7 @@
  */
 import http from 'node:http';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -25,8 +26,26 @@ const ALLOWED_RAW = (process.env.RELAYGATE_SIDECAR_ALLOWED_CONVERSATIONS || '').
 const ALLOWED_CONVERSATIONS = new Set(
   ALLOWED_RAW.split(',').map((s) => s.trim()).filter((s) => s && s !== '*')
 );
+const BINDINGS_FILE = (process.env.RELAYGATE_SIDECAR_BINDINGS_FILE || '').trim();
 const CONVERSATION_ID_RE = /^[A-Za-z0-9._-]+$/;
 const MAX_BODY_BYTES = 128 * 1024;
+
+function isConversationAllowed(conversationId) {
+  if (ALLOWED_CONVERSATIONS.has(conversationId)) {
+    return true;
+  }
+  if (!BINDINGS_FILE) {
+    return false;
+  }
+  try {
+    const raw = fs.readFileSync(BINDINGS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.bindings) ? parsed.bindings : []);
+    return list.some((b) => b && b.source === 'antigravity_desktop' && b.nativeSessionId === conversationId);
+  } catch {
+    return false;
+  }
+}
 
 if (!TOKEN) {
   console.error('[relaygate-agy-bridge] RELAYGATE_AGY_SIDECAR_TOKEN is required');
@@ -112,7 +131,7 @@ async function handleSendMessage(req, res) {
   if (!clientRequestId) {
     return sendJson(res, 400, { ok: false, error: 'missing clientRequestId' });
   }
-  if (!ALLOWED_CONVERSATIONS.has(conversationId)) {
+  if (!isConversationAllowed(conversationId)) {
     return sendJson(res, 403, { ok: false, error: 'conversationId not in allowlist' });
   }
 

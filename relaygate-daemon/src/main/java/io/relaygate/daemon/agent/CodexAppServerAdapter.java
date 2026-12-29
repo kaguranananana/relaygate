@@ -45,6 +45,8 @@ public class CodexAppServerAdapter implements AgentAdapter {
     private final ObjectMapper mapper;
     private final ApprovalRegistry approvalRegistry;
     private final ConcurrentHashMap<String, SessionState> sessions = new ConcurrentHashMap<>();
+    private volatile List<Map<String, String>> cachedModels = List.of();
+    private volatile long cachedModelsAtMs = 0L;
 
     private static final class SessionState {
         final ChannelName channel;
@@ -101,6 +103,46 @@ public class CodexAppServerAdapter implements AgentAdapter {
     }
 
     @Override
+    public List<Map<String, String>> listModels() {
+        long now = System.currentTimeMillis();
+        if (!cachedModels.isEmpty() && now - cachedModelsAtMs < 300_000L) {
+            return cachedModels;
+        }
+        try (JsonRpcStdioClient client = new JsonRpcStdioClient(
+                List.of(codexBinary, "app-server", "--stdio"),
+                workDir,
+                mapper,
+                (m, p) -> {},
+                (id, msg) -> {},
+                r -> {})) {
+            client.requestSync("initialize", Map.of(
+                    "clientInfo", Map.of("name", "relaygate-daemon-models", "version", "0.1.0"),
+                    "capabilities", Map.of()
+            ), 15);
+            client.notify("initialized", Map.of());
+            JsonNode resp = client.requestSync("model/list", Map.of(), 15);
+            JsonNode arr = resp == null ? null : (resp.has("data") ? resp.get("data") : resp);
+            List<Map<String, String>> out = new java.util.ArrayList<>();
+            if (arr != null && arr.isArray()) {
+                for (JsonNode item : arr) {
+                    String id = item.path("id").asText(item.path("model").asText(""));
+                    if (id.isBlank()) continue;
+                    String name = item.path("displayName").asText(id);
+                    out.add(Map.of("id", id, "name", name));
+                    if (out.size() >= 12) break;
+                }
+            }
+            if (!out.isEmpty()) {
+                cachedModels = List.copyOf(out);
+                cachedModelsAtMs = now;
+            }
+            return cachedModels;
+        } catch (Exception e) {
+            return cachedModels;
+        }
+    }
+
+    @Override
     public void startTurn(TurnRequest request, EventSink sink) {
         try {
             SessionState state = getOrCreateSession(request, sink);
@@ -121,10 +163,13 @@ public class CodexAppServerAdapter implements AgentAdapter {
                             "threadId", state.threadId, "command", request.content()),
                     startMeta);
 
-            JsonNode result = state.client.requestSync("turn/start", Map.of(
-                    "threadId", state.threadId,
-                    "input", List.of(Map.of("type", "text", "text", request.content()))
-            ), 30);
+            Map<String, Object> turnParams = new LinkedHashMap<>();
+            turnParams.put("threadId", state.threadId);
+            turnParams.put("input", List.of(Map.of("type", "text", "text", request.content())));
+            if (request.model() != null && !request.model().isBlank()) {
+                turnParams.put("model", request.model().trim());
+            }
+            JsonNode result = state.client.requestSync("turn/start", turnParams, 30);
             String turnId = result == null ? null : result.path("turn").path("id").asText(null);
             state.activeTurnId = turnId;
         } catch (Exception e) {
@@ -269,6 +314,9 @@ public class CodexAppServerAdapter implements AgentAdapter {
                 startParams.put("ephemeral", request.ephemeral());
                 startParams.put("approvalPolicy", "on-request");
                 startParams.put("sandbox", sandboxMode);
+                if (request.model() != null && !request.model().isBlank()) {
+                    startParams.put("model", request.model().trim());
+                }
                 threadResp = client.requestSync("thread/start", startParams, 20);
             }
             String threadId = threadResp == null ? null : threadResp.path("thread").path("id").asText(null);
@@ -339,12 +387,18 @@ public class CodexAppServerAdapter implements AgentAdapter {
         }
 
         if ("turn/completed".equals(method)) {
-            String status = params.path("turn").path("status").asText("completed");
+            JsonNode turnNode = params.path("turn");
+            String status = turnNode.path("status").asText("completed");
+            String errMsg = turnNode.path("error").path("message").asText("");
             int exitCode = "completed".equalsIgnoreCase(status) ? 0 : 1;
             state.activeTurnId = null;
+            Map<String, Object> exitPayload = orderedMap("type", "exit", "engine", engine(), "runId", runId,
+                    "status", status, "exitCode", exitCode, "threadId", state.threadId);
+            if (!errMsg.isBlank()) {
+                exitPayload.put("errorMessage", errMsg);
+            }
             sink.emit(state.channel, "done-" + runId,
-                    orderedMap("type", "exit", "engine", engine(), "runId", runId,
-                            "status", status, "exitCode", exitCode, "threadId", state.threadId),
+                    exitPayload,
                     Map.of("engine", engine(), "runId", runId, "correlationId", corr,
                             "completedAtMs", System.currentTimeMillis()));
         }

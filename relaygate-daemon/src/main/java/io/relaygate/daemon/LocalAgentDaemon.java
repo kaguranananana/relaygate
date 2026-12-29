@@ -427,6 +427,13 @@ public class LocalAgentDaemon {
             runner.execute(() -> desktopRouter.reconcile(target, clientReqId, this::emitSessionEvent));
             return;
         }
+        if ("list_models".equals(type)) {
+            ChannelName replyCh = extractReplyChannel(map);
+            if (replyCh != null) {
+                runner.execute(() -> emitModelsList(replyCh));
+            }
+            return;
+        }
         if ("capabilities".equals(type)) {
             String sessionCh = map.get("sessionChannel") == null ? null : String.valueOf(map.get("sessionChannel"));
             if (sessionCh != null && !sessionCh.isBlank()) {
@@ -501,8 +508,9 @@ public class LocalAgentDaemon {
             if (adapters.containsKey(engine)) {
                 AgentAdapter adapter = adapters.get(engine);
                 sessionEngines.put(target.value(), engine);
+                String model = map.get("model") == null ? null : String.valueOf(map.get("model")).trim();
                 AgentAdapter.TurnRequest req = new AgentAdapter.TurnRequest(
-                        target, runId, correlationId, content, resumeThreadId, ephemeral, requestedAtMs);
+                        target, runId, correlationId, content, resumeThreadId, ephemeral, requestedAtMs, model);
                 runner.execute(() -> adapter.startTurn(req, this::emitSessionEvent));
             } else {
                 sessionEngines.put(target.value(), "shell");
@@ -529,6 +537,16 @@ public class LocalAgentDaemon {
             return String.valueOf(envelope.getMeta().get("correlationId"));
         }
         return fallback;
+    }
+
+    private void emitModelsList(ChannelName replyChannel) {
+        Map<String, Object> modelsByEngine = new LinkedHashMap<>();
+        for (AgentAdapter adapter : adapters.values()) {
+            modelsByEngine.put(adapter.engine(), adapter.listModels());
+        }
+        emitSessionEvent(replyChannel, "models-" + UUID.randomUUID(),
+                orderedMap("type", "models_list", "deviceId", nodeId, "models", modelsByEngine),
+                Map.of("kind", "models_list"));
     }
 
     private void emitCapabilities(ChannelName sessionChannel) {

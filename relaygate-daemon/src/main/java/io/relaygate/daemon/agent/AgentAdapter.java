@@ -2,6 +2,7 @@ package io.relaygate.daemon.agent;
 
 import io.relaygate.protocol.ChannelName;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -20,8 +21,18 @@ public interface AgentAdapter extends AutoCloseable {
             String content,
             String resumeThreadId,
             boolean ephemeral,
-            long requestedAtMs
+            long requestedAtMs,
+            String model
     ) {
+        public TurnRequest(ChannelName sessionChannel,
+                           String runId,
+                           String correlationId,
+                           String content,
+                           String resumeThreadId,
+                           boolean ephemeral,
+                           long requestedAtMs) {
+            this(sessionChannel, runId, correlationId, content, resumeThreadId, ephemeral, requestedAtMs, null);
+        }
     }
 
     interface EventSink {
@@ -33,6 +44,10 @@ public interface AgentAdapter extends AutoCloseable {
     Set<String> capabilities();
 
     Map<String, Object> boundaries();
+
+    default List<Map<String, String>> listModels() {
+        return List.of();
+    }
 
     void startTurn(TurnRequest request, EventSink sink);
 
