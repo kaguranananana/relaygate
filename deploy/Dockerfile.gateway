@@ -2,4 +2,4 @@ FROM amazoncorretto:17-alpine
 WORKDIR /app
 COPY relaygate-gateway/target/relaygate-gateway-*.jar app.jar
 EXPOSE 8080 8090
-ENTRYPOINT ["java", "-Xms256m", "-Xmx512m", "-jar", "/app/app.jar"]
+ENTRYPOINT ["java", "-XX:+UseG1GC", "-XX:MaxGCPauseMillis=20", "-Xms512m", "-Xmx512m", "-jar", "/app/app.jar"]

@@ -24,8 +24,8 @@ class KafkaConfigDefaultsTest {
         assertThat(props.getCommitStrategy()).isEqualTo("watermark");
         assertThat(props.getWatermarkCommitIntervalMillis()).isEqualTo(100L);
         assertThat(props.getWatermarkCommitBatchSize()).isEqualTo(500);
-        assertThat(props.getWatermarkMaxInFlightPerPartition()).isEqualTo(2000);
-        assertThat(props.getWatermarkResumeInFlightPerPartition()).isEqualTo(500);
+        assertThat(props.getWatermarkMaxInFlightPerPartition()).isEqualTo(500);
+        assertThat(props.getWatermarkResumeInFlightPerPartition()).isEqualTo(200);
         assertThat(props.getWatermarkRevokeDrainMillis()).isEqualTo(500L);
 
         // Rollback baseline (spring-async) settings stay intact

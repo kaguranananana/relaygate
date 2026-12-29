@@ -24,8 +24,8 @@ public class KafkaRoutingProperties {
     private String commitStrategy = "watermark";
     private long watermarkCommitIntervalMillis = 100L;
     private int watermarkCommitBatchSize = 500;
-    private int watermarkMaxInFlightPerPartition = 2000;
-    private int watermarkResumeInFlightPerPartition = 500;
+    private int watermarkMaxInFlightPerPartition = 500;
+    private int watermarkResumeInFlightPerPartition = 200;
     private long watermarkRevokeDrainMillis = 500L;
     private String ackMode = "MANUAL";
     private boolean asyncAcks = true;
