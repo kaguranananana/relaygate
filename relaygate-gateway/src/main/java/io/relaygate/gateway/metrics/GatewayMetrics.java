@@ -6,8 +6,11 @@ import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import io.netty.buffer.PooledByteBufAllocator;
+import io.relaygate.gateway.kafka.PartitionOffsetWatermarkTracker;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -26,6 +29,9 @@ public class GatewayMetrics {
     private final Timer hop1ForwardWait;
     private final Timer hop2ConsumeWait;
     private final Timer hop2QueueWait;
+    private final Timer broadcastConsumeWait;
+    private final Timer broadcastLatency;
+    private final Timer watermarkCommitDuration;
     private final Timer redisAppendLatency;
     private final Timer nettyWriteCompletion;
     private final DistributionSummary inboundFrameSize;
@@ -36,6 +42,9 @@ public class GatewayMetrics {
     private final Counter deliveredFramesTotal;
     private final Counter noLocalSubscriberTotal;
     private final Counter hop1ConsumedTotal;
+    private final Counter watermarkCommitsTotal;
+    private final Counter watermarkCommitRecordsTotal;
+    private final List<PartitionOffsetWatermarkTracker> watermarkTrackers = new CopyOnWriteArrayList<>();
 
     public GatewayMetrics(MeterRegistry registry) {
         this.deliveryLatency = Timer.builder("relaygate.delivery.latency")
@@ -95,6 +104,26 @@ public class GatewayMetrics {
                 "Kafka Hop-2 broker record timestamp to consumer onMessage wait");
         this.hop2QueueWait = buildStageTimer(registry, "relaygate.kafka.hop2.queue_wait",
                 "Kafka Hop-2 onMessage to deliveryAffinityExecutor start wait");
+        this.broadcastConsumeWait = buildStageTimer(registry, "relaygate.kafka.broadcast.consume_wait",
+                "Kafka broadcast broker record timestamp to consumer onMessage wait");
+        this.broadcastLatency = buildStageTimer(registry, "relaygate.kafka.broadcast.latency",
+                "Kafka broadcast (rg.bus -> RingBuffer -> Netty fan-out) processing latency");
+        this.watermarkCommitDuration = Timer.builder("relaygate.kafka.watermark.commit.duration")
+                .description("Duration of Kafka watermark batch commitSync calls")
+                .serviceLevelObjectives(
+                        Duration.ofNanos(200_000),
+                        Duration.ofNanos(500_000),
+                        Duration.ofMillis(1),
+                        Duration.ofMillis(2),
+                        Duration.ofMillis(5),
+                        Duration.ofMillis(10),
+                        Duration.ofMillis(25),
+                        Duration.ofMillis(50),
+                        Duration.ofMillis(100),
+                        Duration.ofMillis(250),
+                        Duration.ofMillis(500),
+                        Duration.ofSeconds(1))
+                .register(registry);
         this.redisAppendLatency = buildStageTimer(registry, "relaygate.redis.ringbuffer.append",
                 "Redis RingBuffer Lua append duration");
         this.nettyWriteCompletion = buildStageTimer(registry, "relaygate.netty.write_completion",
@@ -120,6 +149,32 @@ public class GatewayMetrics {
                 .register(registry);
         this.hop1ConsumedTotal = Counter.builder("relaygate.kafka.hop1.consumed")
                 .description("Total envelopes consumed by Hop-1 router from rg.bus")
+                .register(registry);
+        this.watermarkCommitsTotal = Counter.builder("relaygate.kafka.watermark.commits")
+                .description("Total Kafka watermark batch commitSync calls")
+                .register(registry);
+        this.watermarkCommitRecordsTotal = Counter.builder("relaygate.kafka.watermark.commit.records")
+                .description("Total Kafka record offsets advanced by watermark commits")
+                .register(registry);
+
+        Gauge.builder("relaygate.kafka.watermark.inflight", watermarkTrackers, list -> {
+                    long sum = 0L;
+                    for (PartitionOffsetWatermarkTracker tracker : list) {
+                        sum += tracker.totalInFlight();
+                    }
+                    return (double) sum;
+                })
+                .description("Total uncommitted in-flight Kafka offsets tracked by watermark trackers")
+                .register(registry);
+
+        Gauge.builder("relaygate.kafka.watermark.paused_partitions", watermarkTrackers, list -> {
+                    int sum = 0;
+                    for (PartitionOffsetWatermarkTracker tracker : list) {
+                        sum += tracker.pausedPartitions();
+                    }
+                    return (double) sum;
+                })
+                .description("Total Kafka partitions currently paused by watermark backpressure")
                 .register(registry);
 
         Gauge.builder("relaygate.netty.direct.memory.bytes",
@@ -242,5 +297,33 @@ public class GatewayMetrics {
 
     public void incrementHop1Consumed() {
         hop1ConsumedTotal.increment();
+    }
+
+    public void recordBroadcastConsumeWaitMillis(long waitMs) {
+        broadcastConsumeWait.record(Math.max(0L, waitMs), TimeUnit.MILLISECONDS);
+    }
+
+    public void recordBroadcastLatencyNanos(long nanos) {
+        broadcastLatency.record(Math.max(0L, nanos), TimeUnit.NANOSECONDS);
+    }
+
+    public void registerWatermarkTracker(PartitionOffsetWatermarkTracker tracker) {
+        if (tracker != null) {
+            watermarkTrackers.add(tracker);
+        }
+    }
+
+    public void incrementWatermarkCommits() {
+        watermarkCommitsTotal.increment();
+    }
+
+    public void incrementWatermarkCommitRecords(long count) {
+        if (count > 0L) {
+            watermarkCommitRecordsTotal.increment(count);
+        }
+    }
+
+    public void recordWatermarkCommitDurationNanos(long nanos) {
+        watermarkCommitDuration.record(Math.max(0L, nanos), TimeUnit.NANOSECONDS);
     }
 }

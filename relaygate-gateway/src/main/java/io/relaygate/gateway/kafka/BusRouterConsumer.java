@@ -11,15 +11,19 @@ import io.relaygate.protocol.ChannelName;
 import io.relaygate.protocol.GatewayTransportException;
 import io.relaygate.protocol.WSEnvelope;
 import io.relaygate.protocol.WSEnvelopeCodec;
+import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.TopicPartition;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.kafka.listener.AcknowledgingMessageListener;
+import org.springframework.kafka.listener.BatchConsumerAwareMessageListener;
 import org.springframework.kafka.support.Acknowledgment;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
@@ -71,6 +75,42 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
 
     @Override
     public void onMessage(ConsumerRecord<String, String> record, Acknowledgment ack) {
+        dispatchRecord(record, ok -> {
+            if (ok) {
+                ackSafely(ack);
+            }
+        });
+    }
+
+    /**
+     * Returns a batch listener for {@code commitStrategy=watermark}. Registers all polled offsets
+     * in strict poll order before dispatching to {@link ChannelAffinityExecutor}, then flushes
+     * ready contiguous watermarks and manages pause/resume backpressure on the poll thread.
+     */
+    public BatchConsumerAwareMessageListener<String, String> asWatermarkBatchListener(
+            WatermarkCommitCoordinator coordinator) {
+        return (List<ConsumerRecord<String, String>> records, Consumer<?, ?> consumer) -> {
+            if (records != null && !records.isEmpty()) {
+                Map<TopicPartition, Long> epochs = coordinator.registerBatch(records);
+                for (ConsumerRecord<String, String> record : records) {
+                    TopicPartition tp = new TopicPartition(record.topic(), record.partition());
+                    long epoch = epochs.get(tp);
+                    long offset = record.offset();
+                    dispatchRecord(record, ok -> {
+                        if (ok) {
+                            coordinator.markDone(tp, epoch, offset);
+                        } else {
+                            coordinator.markFailed(tp, epoch, offset);
+                        }
+                    });
+                }
+            }
+            coordinator.afterPollBatch(consumer);
+        };
+    }
+
+    private void dispatchRecord(ConsumerRecord<String, String> record,
+                                java.util.function.Consumer<Boolean> onComplete) {
         long startNanos = System.nanoTime();
         long onMessageMs = System.currentTimeMillis();
         if (record.timestamp() > 0L) {
@@ -81,18 +121,25 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
             envelope = codec.decode(record.value());
         } catch (Exception e) {
             log.error("hop1 decode failed (poison frame acked) topic={} offset={}", record.topic(), record.offset(), e);
-            ackSafely(ack);
+            onComplete.accept(Boolean.TRUE);
             return;
         }
         metrics.incrementHop1Consumed();
+        java.util.function.Consumer<Boolean> downstreamCompletion = earlyAck ? ignored -> { } : onComplete;
         if (earlyAck) {
-            ackSafely(ack);
+            onComplete.accept(Boolean.TRUE);
         }
         String affinityKey = envelope.getChannel() != null ? envelope.getChannel() : String.valueOf(record.partition());
-        routeAffinityExecutor.execute(affinityKey, () -> {
-            metrics.recordHop1QueueWaitNanos(System.nanoTime() - startNanos);
-            processEnvelope(envelope, ack, startNanos);
-        });
+        try {
+            routeAffinityExecutor.execute(affinityKey, () -> {
+                metrics.recordHop1QueueWaitNanos(System.nanoTime() - startNanos);
+                processEnvelope(envelope, downstreamCompletion, startNanos);
+            });
+        } catch (RuntimeException rejected) {
+            log.error("hop1 affinity dispatch rejected (offset NOT committed) topic={} offset={} channel={}",
+                    record.topic(), record.offset(), envelope.getChannel(), rejected);
+            downstreamCompletion.accept(Boolean.FALSE);
+        }
     }
 
     void processEnvelope(WSEnvelope envelope, Acknowledgment ack) {
@@ -100,13 +147,23 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
     }
 
     void processEnvelope(WSEnvelope envelope, Acknowledgment ack, long startNanos) {
+        processEnvelope(envelope, ok -> {
+            if (ok) {
+                ackSafely(ack);
+            }
+        }, startNanos);
+    }
+
+    void processEnvelope(WSEnvelope envelope,
+                         java.util.function.Consumer<Boolean> onComplete,
+                         long startNanos) {
         ChannelName channel;
         try {
             channel = ChannelName.parse(envelope.getChannel());
         } catch (GatewayTransportException invalidChannel) {
             log.warn("hop1 invalid channel (dropped & acked) channel={} id={}", envelope.getChannel(), envelope.getId());
             if (!earlyAck) {
-                ackSafely(ack);
+                onComplete.accept(Boolean.TRUE);
             }
             return;
         }
@@ -145,7 +202,7 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
             if (pendingSends.isEmpty()) {
                 metrics.recordHop1LatencyNanos(System.nanoTime() - startNanos);
                 if (!earlyAck) {
-                    ackSafely(ack);
+                    onComplete.accept(Boolean.TRUE);
                 }
                 return;
             }
@@ -156,18 +213,24 @@ public class BusRouterConsumer implements AcknowledgingMessageListener<String, S
                             // Do NOT ack on transient forwarding failure so offset never advances past lost frames.
                             log.error("hop1 routing failed (offset NOT committed) channel={} id={}",
                                     envelope.getChannel(), envelope.getId(), ex);
+                            if (!earlyAck) {
+                                onComplete.accept(Boolean.FALSE);
+                            }
                             return;
                         }
                         long now = System.nanoTime();
                         metrics.recordHop1ForwardWaitNanos(now - forwardStart);
                         metrics.recordHop1LatencyNanos(now - startNanos);
                         if (!earlyAck) {
-                            ackSafely(ack);
+                            onComplete.accept(Boolean.TRUE);
                         }
                     });
         } catch (Exception e) {
             log.error("hop1 routing failed (offset NOT committed) channel={} id={}",
                     envelope.getChannel(), envelope.getId(), e);
+            if (!earlyAck) {
+                onComplete.accept(Boolean.FALSE);
+            }
         }
     }
 

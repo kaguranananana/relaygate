@@ -21,6 +21,12 @@ public class KafkaRoutingProperties {
     private String routeKeyPrefix = "rg:route:";
     private String seqKeyPrefix = "rg:seq:";
     private boolean earlyAck = false;
+    private String commitStrategy = "watermark";
+    private long watermarkCommitIntervalMillis = 100L;
+    private int watermarkCommitBatchSize = 500;
+    private int watermarkMaxInFlightPerPartition = 2000;
+    private int watermarkResumeInFlightPerPartition = 500;
+    private long watermarkRevokeDrainMillis = 500L;
     private String ackMode = "MANUAL";
     private boolean asyncAcks = true;
     private int ackCount = 50;
@@ -136,6 +142,56 @@ public class KafkaRoutingProperties {
 
     public void setEarlyAck(boolean earlyAck) {
         this.earlyAck = earlyAck;
+    }
+
+    public String getCommitStrategy() {
+        return commitStrategy;
+    }
+
+    public void setCommitStrategy(String commitStrategy) {
+        if (commitStrategy != null && !commitStrategy.isBlank()) {
+            this.commitStrategy = commitStrategy.trim();
+        }
+    }
+
+    public long getWatermarkCommitIntervalMillis() {
+        return watermarkCommitIntervalMillis;
+    }
+
+    public void setWatermarkCommitIntervalMillis(long watermarkCommitIntervalMillis) {
+        this.watermarkCommitIntervalMillis = Math.max(10L, watermarkCommitIntervalMillis);
+    }
+
+    public int getWatermarkCommitBatchSize() {
+        return watermarkCommitBatchSize;
+    }
+
+    public void setWatermarkCommitBatchSize(int watermarkCommitBatchSize) {
+        this.watermarkCommitBatchSize = Math.max(1, watermarkCommitBatchSize);
+    }
+
+    public int getWatermarkMaxInFlightPerPartition() {
+        return watermarkMaxInFlightPerPartition;
+    }
+
+    public void setWatermarkMaxInFlightPerPartition(int watermarkMaxInFlightPerPartition) {
+        this.watermarkMaxInFlightPerPartition = Math.max(1, watermarkMaxInFlightPerPartition);
+    }
+
+    public int getWatermarkResumeInFlightPerPartition() {
+        return watermarkResumeInFlightPerPartition;
+    }
+
+    public void setWatermarkResumeInFlightPerPartition(int watermarkResumeInFlightPerPartition) {
+        this.watermarkResumeInFlightPerPartition = Math.max(0, watermarkResumeInFlightPerPartition);
+    }
+
+    public long getWatermarkRevokeDrainMillis() {
+        return watermarkRevokeDrainMillis;
+    }
+
+    public void setWatermarkRevokeDrainMillis(long watermarkRevokeDrainMillis) {
+        this.watermarkRevokeDrainMillis = Math.max(0L, watermarkRevokeDrainMillis);
     }
 
     public String getAckMode() {
