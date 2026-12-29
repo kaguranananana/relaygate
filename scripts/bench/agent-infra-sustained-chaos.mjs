@@ -404,12 +404,12 @@ async function main() {
       publishersByGw[g].push(pub);
     }
   }
-  const pubRr = [0, 0, 0];
-  function getPublisher(gwIdx) {
+  function getPublisher(gwIdx, streamIdx) {
     const target = (gwIdx === 1 && gw2Down) ? 0 : gwIdx;
     const list = publishersByGw[target];
+    // Pin each stream to a single publisher socket to preserve strict per-stream TCP ordering.
     for (let attempt = 0; attempt < list.length; attempt++) {
-      const p = list[pubRr[target]++ % list.length];
+      const p = list[(streamIdx + attempt) % list.length];
       if (p.isOpen()) return p;
     }
     const fallback = publishersByGw[target === 0 ? 2 : 0].find((p) => p.isOpen());
@@ -563,7 +563,7 @@ async function main() {
 
   // Warmup slow clients before pausing TCP reads
   for (const s of slowSubs) {
-    const p = getPublisher(s.pubGwIdx);
+    const p = getPublisher(s.pubGwIdx, s.i);
     if (p) p.send({ frameType: 'data', id: `${runId}-sw-${s.i}`, channel: s.ch, payload: { w: 1 } });
   }
   const warmDeadline = Date.now() + 10000;
@@ -716,7 +716,7 @@ async function main() {
         const isSlow = s < slowCount;
         if (isSlow) {
           const slow = slowSubs[s];
-          const p = getPublisher(slow.pubGwIdx);
+          const p = getPublisher(slow.pubGwIdx, s);
           if (p) {
             try {
               p.send({ frameType: 'data', id: `${runId}-sm-${s}-${seq}`, channel: channels[s], payload: { s, seq, pad: slowPad } });
@@ -724,7 +724,7 @@ async function main() {
           }
         } else {
           const st = healthyStates.get(s);
-          const p = getPublisher(st.pubGwIdx);
+          const p = getPublisher(st.pubGwIdx, s);
           if (!p) continue;
           const msgId = `${runId}-m-${s}-${seq}`;
           try {

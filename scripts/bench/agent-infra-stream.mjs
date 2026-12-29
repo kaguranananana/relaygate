@@ -349,11 +349,11 @@ async function main() {
 
   const padding = 'x'.repeat(Math.max(0, opts.payloadBytes - 20));
   const payload = { text: padding };
-  const pubRrByGw = GATEWAYS.map(() => 0);
   function publishToSession(sessionIdx, msgId) {
     const gwIdx = sessionPubGw[sessionIdx];
     const pubList = publishersByGw[gwIdx];
-    const pub = pubList[pubRrByGw[gwIdx]++ % pubList.length];
+    // Pin each session to a single publisher socket to preserve strict per-session TCP ordering.
+    const pub = pubList[sessionIdx % pubList.length];
     pub.send({ frameType: 'data', id: msgId, channel: channels[sessionIdx], payload });
   }
 
