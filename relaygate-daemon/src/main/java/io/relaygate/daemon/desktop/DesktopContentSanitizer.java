@@ -231,7 +231,8 @@ public final class DesktopContentSanitizer {
                         if (clientReqId == null) {
                             clientReqId = firstNonBlank(
                                     item.path("clientUserMessageId").asText(null),
-                                    item.path("clientRequestId").asText(null)
+                                    item.path("clientRequestId").asText(null),
+                                    item.path("clientId").asText(null)
                             );
                         }
                         if ("usermessage".equals(itemTypeLow) || "user_message".equals(itemTypeLow)) {

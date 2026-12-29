@@ -87,7 +87,7 @@ class CodexDesktopSessionBridgeTest {
                   }
                   if (msg.method === 'thread/queue/list') {
                     if (readCountAfterQueue >= 1) queue = [];
-                    return send({ jsonrpc: '2.0', id: msg.id, result: { queuedSubmissions: queue } });
+                    return send({ jsonrpc: '2.0', id: msg.id, result: { data: queue, nextCursor: null } });
                   }
                   if (msg.method === 'thread/read') {
                     if (turns.length >= 2 && readCountAfterQueue < 3) {
@@ -96,16 +96,16 @@ class CodexDesktopSessionBridgeTest {
                         // Transient false-positive interrupted while desktop is actually running!
                         return send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'th-ok', title: 'Allowed Thread', turns: [
                           ...turns,
-                          { id: 't-mobile', status: 'interrupted', clientUserMessageId: 'req-71', items: [
-                            { type: 'userMessage', text: 'echo code' }
+                          { id: 't-mobile', status: 'interrupted', items: [
+                            { type: 'userMessage', clientId: 'req-71', content: [{ type: 'text', text: 'echo code' }] }
                           ]}
                         ]}}});
                       }
                       if (readCountAfterQueue === 3) {
                         return send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'th-ok', title: 'Allowed Thread', turns: [
                           ...turns,
-                          { id: 't-mobile', status: 'completed', clientUserMessageId: 'req-71', items: [
-                            { type: 'userMessage', text: 'echo code' },
+                          { id: 't-mobile', status: 'completed', items: [
+                            { type: 'userMessage', clientId: 'req-71', content: [{ type: 'text', text: 'echo code' }] },
                             { type: 'reasoning', text: 'INTERNAL_THOUGHT' },
                             { type: 'commandExecution', command: 'echo secret', stdout: 'RAW' },
                             { type: 'agentMessage', text: 'RG71-QUEUE' }

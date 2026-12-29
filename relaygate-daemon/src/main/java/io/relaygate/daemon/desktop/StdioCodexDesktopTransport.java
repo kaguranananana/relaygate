@@ -144,8 +144,9 @@ public final class StdioCodexDesktopTransport implements CodexDesktopTransport {
             JsonNode result = rpc.requestSync("thread/queue/list", Map.of("threadId", threadId), rpcTimeoutSeconds);
             List<JsonNode> items = new ArrayList<>();
             if (result != null) {
-                JsonNode arr = result.has("queuedSubmissions") ? result.get("queuedSubmissions")
-                        : (result.has("items") ? result.get("items") : (result.isArray() ? result : null));
+                JsonNode arr = result.has("data") ? result.get("data")
+                        : (result.has("queuedSubmissions") ? result.get("queuedSubmissions")
+                        : (result.has("items") ? result.get("items") : (result.isArray() ? result : null)));
                 if (arr != null && arr.isArray()) {
                     arr.forEach(items::add);
                 }
