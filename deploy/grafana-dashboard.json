@@ -1,0 +1,165 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "RelayGate real-time WebSocket gateway observability: two-hop Kafka latency, sliding watermark commits, Netty Direct Memory, backpressure, rate limiting, and slot lease health.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "id": 1,
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "sum(relaygate_connections_active)", "refId": "A" }],
+      "title": "Active WS Connections",
+      "type": "stat"
+    },
+    {
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "id": 2,
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "sum(relaygate_channels_active)", "refId": "A" }],
+      "title": "Active Channels",
+      "type": "stat"
+    },
+    {
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "id": 3,
+      "fieldConfig": { "defaults": { "unit": "ms" } },
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "histogram_quantile(0.99, sum by (le) (rate(relaygate_delivery_latency_seconds_bucket[1m]))) * 1000", "refId": "A" }],
+      "title": "E2E Delivery P99 (ms)",
+      "type": "stat"
+    },
+    {
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "id": 4,
+      "fieldConfig": { "defaults": { "unit": "mebibytes" } },
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "max(relaygate_netty_direct_memory_bytes) / 1048576", "refId": "A" }],
+      "title": "Max Netty Direct Mem (MiB)",
+      "type": "stat"
+    },
+    {
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "id": 5,
+      "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "sum(relaygate_kafka_watermark_paused_partitions)", "refId": "A" }],
+      "title": "Paused Kafka Partitions",
+      "type": "stat"
+    },
+    {
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "id": 6,
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          }
+        }
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "min(relaygate_slot_lease_healthy)", "refId": "A" }],
+      "title": "Slot Lease Health (min)",
+      "type": "stat"
+    },
+    {
+      "fieldConfig": { "defaults": { "unit": "ms" } },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "id": 7,
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum by (le) (rate(relaygate_delivery_latency_seconds_bucket[1m]))) * 1000", "legendFormat": "E2E P50", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(relaygate_delivery_latency_seconds_bucket[1m]))) * 1000", "legendFormat": "E2E P95", "refId": "B" },
+        { "expr": "histogram_quantile(0.99, sum by (le) (rate(relaygate_delivery_latency_seconds_bucket[1m]))) * 1000", "legendFormat": "E2E P99", "refId": "C" },
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(relaygate_kafka_hop1_latency_seconds_bucket[1m]))) * 1000", "legendFormat": "Hop-1 P95", "refId": "D" },
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(relaygate_kafka_hop2_latency_seconds_bucket[1m]))) * 1000", "legendFormat": "Hop-2 P95", "refId": "E" }
+      ],
+      "title": "Delivery & Two-Hop Latency (ms)",
+      "type": "timeseries"
+    },
+    {
+      "fieldConfig": { "defaults": { "unit": "ops" } },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "id": 8,
+      "targets": [
+        { "expr": "sum(rate(relaygate_kafka_publish_total[1m]))", "legendFormat": "Kafka Publish/s", "refId": "A" },
+        { "expr": "sum(rate(relaygate_kafka_hop1_consumed_total[1m]))", "legendFormat": "Hop-1 Consumed/s", "refId": "B" },
+        { "expr": "sum(rate(relaygate_kafka_hop2_delivered_total[1m]))", "legendFormat": "Hop-2 Delivered/s", "refId": "C" },
+        { "expr": "sum(rate(relaygate_delivery_frames_total[1m]))", "legendFormat": "WS Frames Delivered/s", "refId": "D" },
+        { "expr": "sum(rate(relaygate_route_no_local_subscriber_total[1m]))", "legendFormat": "No Local Sub/s", "refId": "E" }
+      ],
+      "title": "Cluster Message Throughput & Routing Efficiency",
+      "type": "timeseries"
+    },
+    {
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "id": 9,
+      "targets": [
+        { "expr": "sum by (instance) (relaygate_kafka_watermark_inflight)", "legendFormat": "{{instance}} In-Flight", "refId": "A" },
+        { "expr": "sum by (instance) (rate(relaygate_kafka_watermark_commits_total[1m]))", "legendFormat": "{{instance}} commitSync/s", "refId": "B" },
+        { "expr": "sum by (instance) (rate(relaygate_kafka_watermark_seek_retries_total[1m]))", "legendFormat": "{{instance}} Seek Retries/s", "refId": "C" }
+      ],
+      "title": "Kafka Sliding Watermark Commits & Backpressure",
+      "type": "timeseries"
+    },
+    {
+      "fieldConfig": { "defaults": { "unit": "mebibytes" } },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "id": 10,
+      "targets": [
+        { "expr": "relaygate_netty_direct_memory_bytes / 1048576", "legendFormat": "{{instance}} Pooled Direct (MiB)", "refId": "A" },
+        { "expr": "sum by (instance) (jvm_memory_used_bytes{area=\"heap\"}) / 1048576", "legendFormat": "{{instance}} JVM Heap (MiB)", "refId": "B" }
+      ],
+      "title": "Netty Direct Memory & JVM Heap per Gateway",
+      "type": "timeseries"
+    },
+    {
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+      "id": 11,
+      "targets": [
+        { "expr": "sum by (instance) (rate(relaygate_outbound_backpressure_dropped[1m]))", "legendFormat": "{{instance}} Outbound Backpressure Drops/s", "refId": "A" },
+        { "expr": "sum by (instance) (rate(relaygate_inbound_rate_limited_total[1m]))", "legendFormat": "{{instance}} Inbound Rate Limited/s", "refId": "B" },
+        { "expr": "sum by (instance) (rate(relaygate_replay_cursor_expired_total[1m]))", "legendFormat": "{{instance}} Cursor Expired/s", "refId": "C" }
+      ],
+      "title": "Backpressure Drops, Rate Limiting & Cold Fallback",
+      "type": "timeseries"
+    },
+    {
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+      "id": 12,
+      "targets": [
+        { "expr": "sum by (instance) (relaygate_executor_publish_queued)", "legendFormat": "{{instance}} Publish Queue", "refId": "A" },
+        { "expr": "sum by (instance) (relaygate_executor_route_queued)", "legendFormat": "{{instance}} Route Queue", "refId": "B" },
+        { "expr": "sum by (instance) (relaygate_executor_delivery_queued)", "legendFormat": "{{instance}} Delivery Queue", "refId": "C" },
+        { "expr": "sum by (instance) (relaygate_ack_pending)", "legendFormat": "{{instance}} Pending ACKs", "refId": "D" }
+      ],
+      "title": "Affinity Executor Queues & Pending ACKs",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": ["relaygate", "netty", "kafka", "redis"],
+  "templating": { "list": [] },
+  "time": { "from": "now-15m", "to": "now" },
+  "title": "RelayGate Cluster Observability",
+  "uid": "relaygate-cluster-overview",
+  "version": 1
+}

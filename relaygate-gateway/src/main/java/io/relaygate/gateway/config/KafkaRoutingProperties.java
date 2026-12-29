@@ -33,6 +33,10 @@ public class KafkaRoutingProperties {
     private long ackTimeMillis = 100;
     private boolean syncCommits = true;
     private int producerLingerMs = 2;
+    private int producerMaxBlockMs = 500;
+    private int producerRequestTimeoutMs = 3_000;
+    private int producerDeliveryTimeoutMs = 5_000;
+    private long staleRouteSweepIntervalMillis = 60_000L;
     private int consumerConcurrency = 1;
     private long pollTimeoutMillis = 5000;
     private long pollTimeoutWhilePausedMillis = 5;
@@ -242,6 +246,38 @@ public class KafkaRoutingProperties {
 
     public void setProducerLingerMs(int producerLingerMs) {
         this.producerLingerMs = producerLingerMs;
+    }
+
+    public int getProducerMaxBlockMs() {
+        return producerMaxBlockMs;
+    }
+
+    public void setProducerMaxBlockMs(int producerMaxBlockMs) {
+        this.producerMaxBlockMs = Math.max(50, producerMaxBlockMs);
+    }
+
+    public int getProducerRequestTimeoutMs() {
+        return producerRequestTimeoutMs;
+    }
+
+    public void setProducerRequestTimeoutMs(int producerRequestTimeoutMs) {
+        this.producerRequestTimeoutMs = Math.max(500, producerRequestTimeoutMs);
+    }
+
+    public int getProducerDeliveryTimeoutMs() {
+        return producerDeliveryTimeoutMs;
+    }
+
+    public void setProducerDeliveryTimeoutMs(int producerDeliveryTimeoutMs) {
+        this.producerDeliveryTimeoutMs = Math.max(1_000, producerDeliveryTimeoutMs);
+    }
+
+    public long getStaleRouteSweepIntervalMillis() {
+        return staleRouteSweepIntervalMillis;
+    }
+
+    public void setStaleRouteSweepIntervalMillis(long staleRouteSweepIntervalMillis) {
+        this.staleRouteSweepIntervalMillis = Math.max(0L, staleRouteSweepIntervalMillis);
     }
 
     public int getConsumerConcurrency() {

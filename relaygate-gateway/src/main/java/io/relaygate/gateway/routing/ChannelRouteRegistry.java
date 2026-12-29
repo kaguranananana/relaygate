@@ -31,6 +31,14 @@ public interface ChannelRouteRegistry {
         return 0;
     }
 
+    /**
+     * Periodically sweeps all topics in the configured pool to remove zombie route references left
+     * behind by permanently terminated nodes whose slot leases have already expired.
+     */
+    default int sweepStaleRoutesAcrossPool() {
+        return 0;
+    }
+
     static ChannelRouteRegistry noOp() {
         return new ChannelRouteRegistry() {
             @Override

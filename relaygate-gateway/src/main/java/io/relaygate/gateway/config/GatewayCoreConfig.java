@@ -37,7 +37,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.EnableScheduling;
-import org.springframework.scheduling.annotation.Scheduled;
 
 import java.time.Duration;
 
@@ -108,12 +107,18 @@ public class GatewayCoreConfig {
         return new MessageDeduplicator();
     }
 
-    @Bean
-    public AckTracker ackTracker(GatewayProperties properties, MeterRegistry meterRegistry) {
+    @Bean(destroyMethod = "close")
+    public AckTracker ackTracker(GatewayProperties properties,
+                                 MessageDeliveryService deliveryService,
+                                 MeterRegistry meterRegistry) {
         AckTracker tracker = new AckTracker(
                 Duration.ofMillis(properties.getAck().getTimeoutMillis()),
-                properties.getAck().getMaxRetries());
+                properties.getAck().getMaxRetries(),
+                properties.getAck().getMaxPending(),
+                deliveryService);
         Gauge.builder("relaygate.ack.pending", tracker, AckTracker::pendingCount)
+                .register(meterRegistry);
+        Gauge.builder("relaygate.ack.overflow.dropped", tracker, AckTracker::overflowDroppedTotal)
                 .register(meterRegistry);
         return tracker;
     }
@@ -229,25 +234,5 @@ public class GatewayCoreConfig {
         Gauge.builder("relaygate.netty.eventloop.pending_tasks", server, NettyWebSocketServer::workerEventLoopPendingTasks)
                 .register(meterRegistry);
         return server;
-    }
-
-    @Bean
-    public AckRetryScheduler ackRetryScheduler(AckTracker ackTracker, MessageDeliveryService deliveryService) {
-        return new AckRetryScheduler(ackTracker, deliveryService);
-    }
-
-    public static class AckRetryScheduler {
-        private final AckTracker ackTracker;
-        private final MessageDeliveryService deliveryService;
-
-        public AckRetryScheduler(AckTracker ackTracker, MessageDeliveryService deliveryService) {
-            this.ackTracker = ackTracker;
-            this.deliveryService = deliveryService;
-        }
-
-        @Scheduled(fixedDelayString = "${relaygate.ack.scan-interval-millis:5000}")
-        public void scan() {
-            ackTracker.scanAndRetry(deliveryService);
-        }
     }
 }

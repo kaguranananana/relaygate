@@ -24,3 +24,13 @@ relaygate:
     acl-cache-prefix: "rg:acl:"
     acl-cache-ttl-seconds: 60
     max-replay-limit: 200
+    kafka-archive:
+      enabled: false
+      bootstrap-servers: "localhost:9092"
+      topics:
+        - "rg.inst.0"
+        - "rg.inst.1"
+        - "rg.inst.2"
+      group-id: "rg-control-archiver"
+      max-poll-records: 200
+      concurrency: 1

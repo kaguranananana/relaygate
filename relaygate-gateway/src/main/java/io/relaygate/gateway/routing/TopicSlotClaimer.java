@@ -133,6 +133,11 @@ public class TopicSlotClaimer implements SmartLifecycle, AutoCloseable {
         return active;
     }
 
+    public List<String> instanceTopicPool() {
+        List<String> pool = properties.getInstanceTopicPool();
+        return pool == null ? List.of() : List.copyOf(pool);
+    }
+
     void renewOnce() {
         String topic = claimedTopic;
         int replica = claimedReplicaIndex;

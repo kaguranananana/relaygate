@@ -4,6 +4,10 @@ import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.ServerChannel;
+import io.netty.channel.epoll.Epoll;
+import io.netty.channel.epoll.EpollEventLoopGroup;
+import io.netty.channel.epoll.EpollServerSocketChannel;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.util.concurrent.EventExecutor;
@@ -50,6 +54,7 @@ public class NettyWebSocketServer implements SmartLifecycle {
     private EventLoopGroup workerGroup;
     private Channel serverChannel;
     private volatile int boundPort = -1;
+    private volatile String transportName = "nio";
     private volatile boolean running;
 
     public NettyWebSocketServer(GatewayProperties properties,
@@ -85,13 +90,25 @@ public class NettyWebSocketServer implements SmartLifecycle {
             return;
         }
         WsProperties ws = properties.getWs();
-        bossGroup = new NioEventLoopGroup(1);
-        workerGroup = new NioEventLoopGroup();
+        boolean useEpoll = Epoll.isAvailable();
+        Class<? extends ServerChannel> serverChannelClass;
+        if (useEpoll) {
+            bossGroup = new EpollEventLoopGroup(1);
+            workerGroup = new EpollEventLoopGroup();
+            serverChannelClass = EpollServerSocketChannel.class;
+            transportName = "epoll";
+        } else {
+            bossGroup = new NioEventLoopGroup(1);
+            workerGroup = new NioEventLoopGroup();
+            serverChannelClass = NioServerSocketChannel.class;
+            transportName = "nio";
+        }
         try {
             ServerBootstrap bootstrap = new ServerBootstrap()
                     .group(bossGroup, workerGroup)
-                    .channel(NioServerSocketChannel.class)
+                    .channel(serverChannelClass)
                     .option(ChannelOption.SO_BACKLOG, 1024)
+                    .childOption(ChannelOption.TCP_NODELAY, true)
                     .childOption(ChannelOption.SO_KEEPALIVE, true)
                     .childHandler(new GatewayWebSocketChannelInitializer(
                             ws,
@@ -108,8 +125,8 @@ public class NettyWebSocketServer implements SmartLifecycle {
             serverChannel = bootstrap.bind(ws.getPort()).sync().channel();
             boundPort = ((InetSocketAddress) serverChannel.localAddress()).getPort();
             running = true;
-            log.info("RelayGate Netty WebSocket server started on port={} path={} busMode={} ringBuffer={}",
-                    boundPort, ws.getPath(), properties.getBusMode(), ringBufferService.storageType());
+            log.info("RelayGate Netty WebSocket server started on port={} path={} transport={} busMode={} ringBuffer={}",
+                    boundPort, ws.getPath(), transportName, properties.getBusMode(), ringBufferService.storageType());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             shutdownGroups();
@@ -158,6 +175,10 @@ public class NettyWebSocketServer implements SmartLifecycle {
 
     public int boundPort() {
         return boundPort;
+    }
+
+    public String transportName() {
+        return transportName;
     }
 
     public long workerEventLoopPendingTasks() {

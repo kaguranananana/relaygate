@@ -95,6 +95,7 @@ public class InMemoryRoutingRedisStore implements RoutingRedisStore {
         if (replicaSet.isEmpty()) {
             sets.remove(replicaKey);
             srem(routeKey, topic);
+            return 2L;
         }
         return 1L;
     }

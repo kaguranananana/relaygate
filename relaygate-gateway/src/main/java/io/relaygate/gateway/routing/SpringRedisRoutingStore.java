@@ -33,6 +33,7 @@ public class SpringRedisRoutingStore implements RoutingRedisStore {
             if removed == 0 then return 0 end
             if redis.call('SCARD', KEYS[1]) == 0 then
               redis.call('SREM', KEYS[2], ARGV[2])
+              return 2
             end
             return 1
             """;

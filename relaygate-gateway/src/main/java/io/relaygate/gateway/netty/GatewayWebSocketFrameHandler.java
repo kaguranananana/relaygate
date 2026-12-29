@@ -28,6 +28,9 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -45,6 +48,7 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
     static final AttributeKey<Boolean> AUTHENTICATED = AttributeKey.valueOf("rgAuthenticated");
     static final AttributeKey<Integer> MISSED_HEARTBEATS = AttributeKey.valueOf("rgMissedHeartbeats");
     static final AttributeKey<AtomicInteger> PENDING_DATA_TASKS = AttributeKey.valueOf("rgPendingDataTasks");
+    static final AttributeKey<ConnectionTokenBucket> RATE_LIMITER = AttributeKey.valueOf("rgRateLimiter");
 
     private final ConnectionRegistry connectionRegistry;
     private final SubscriptionSessionService sessionService;
@@ -56,6 +60,8 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
     private final GatewayMetrics metrics;
     private final boolean authRequired;
     private final int maxMissedHeartbeats;
+    private final double inboundRateLimitPerSecond;
+    private final int inboundRateLimitBurst;
 
     public GatewayWebSocketFrameHandler(ConnectionRegistry connectionRegistry,
                                         SubscriptionSessionService sessionService,
@@ -67,6 +73,22 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
                                         GatewayMetrics metrics,
                                         boolean authRequired,
                                         int maxMissedHeartbeats) {
+        this(connectionRegistry, sessionService, ackTracker, messageBus, lifecycleExecutor,
+                codec, jwtTokenService, metrics, authRequired, maxMissedHeartbeats, 0.0, 0);
+    }
+
+    public GatewayWebSocketFrameHandler(ConnectionRegistry connectionRegistry,
+                                        SubscriptionSessionService sessionService,
+                                        AckTracker ackTracker,
+                                        MessageBus messageBus,
+                                        ChannelAffinityExecutor lifecycleExecutor,
+                                        WSEnvelopeCodec codec,
+                                        JwtTokenService jwtTokenService,
+                                        GatewayMetrics metrics,
+                                        boolean authRequired,
+                                        int maxMissedHeartbeats,
+                                        double inboundRateLimitPerSecond,
+                                        int inboundRateLimitBurst) {
         this.connectionRegistry = connectionRegistry;
         this.sessionService = sessionService;
         this.ackTracker = ackTracker;
@@ -77,6 +99,8 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
         this.metrics = metrics;
         this.authRequired = authRequired;
         this.maxMissedHeartbeats = maxMissedHeartbeats;
+        this.inboundRateLimitPerSecond = inboundRateLimitPerSecond;
+        this.inboundRateLimitBurst = inboundRateLimitBurst;
     }
 
     @Override
@@ -100,6 +124,9 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
         channel.attr(CONNECTOR_ID).set(connectorId);
         channel.attr(MISSED_HEARTBEATS).set(0);
         channel.attr(PENDING_DATA_TASKS).set(new AtomicInteger(0));
+        if (inboundRateLimitPerSecond > 0.0 && inboundRateLimitBurst > 0) {
+            channel.attr(RATE_LIMITER).set(new ConnectionTokenBucket(inboundRateLimitPerSecond, inboundRateLimitBurst));
+        }
 
         String queryToken = extractQueryToken(handshake.requestUri());
         if (queryToken != null) {
@@ -158,6 +185,15 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
         if (!Boolean.TRUE.equals(channel.attr(AUTHENTICATED).get())) {
             sendError(channel, TransportErrorCode.UNAUTHORIZED, "authentication required before sending frames", null);
             return;
+        }
+        if (isRateLimitedFrameType(envelope.getFrameType())) {
+            ConnectionTokenBucket bucket = channel.attr(RATE_LIMITER).get();
+            if (bucket != null && !bucket.tryAcquire()) {
+                metrics.incrementInboundRateLimited();
+                sendError(channel, TransportErrorCode.RATE_LIMITED,
+                        "inbound frame rate limit exceeded", envelope.getChannel(), envelope.getId());
+                return;
+            }
         }
 
         try {
@@ -258,7 +294,7 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
         if (pending.get() == 0) {
             ChannelAccessAuthorizer.LocalDecision local = sessionService.checkPublishAuthLocally(userId, role, channelName);
             if (local == ChannelAccessAuthorizer.LocalDecision.ALLOWED) {
-                messageBus.publish(envelope);
+                publishWithFeedback(channel, envelope);
                 return;
             }
             if (local == ChannelAccessAuthorizer.LocalDecision.DENIED) {
@@ -267,12 +303,50 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
         }
         // Cold ACL miss OR earlier frame still queued on lifecycle stripe -> preserve strict FIFO order off EventLoop.
         pending.incrementAndGet();
-        dispatchLifecycle(channel, channelName.value(), () -> {
-            try {
-                sessionService.authorizePublish(userId, role, channelName);
-                messageBus.publish(envelope);
-            } finally {
-                pending.decrementAndGet();
+        try {
+            dispatchLifecycle(channel, channelName.value(), () -> {
+                try {
+                    sessionService.authorizePublish(userId, role, channelName);
+                    publishWithFeedback(channel, envelope);
+                } finally {
+                    pending.decrementAndGet();
+                }
+            });
+        } catch (RuntimeException rejected) {
+            pending.decrementAndGet();
+            throw rejected;
+        }
+    }
+
+    private void publishWithFeedback(Channel channel, WSEnvelope envelope) {
+        CompletableFuture<Void> future = messageBus.publish(envelope);
+        if (future == null) {
+            return;
+        }
+        future.whenComplete((ignored, ex) -> {
+            if (ex != null) {
+                Throwable cause = (ex instanceof CompletionException && ex.getCause() != null) ? ex.getCause() : ex;
+                TransportErrorCode code;
+                String message;
+                if (cause instanceof GatewayTransportException gte) {
+                    code = gte.errorCode();
+                    message = gte.getMessage();
+                } else if (cause instanceof RejectedExecutionException) {
+                    code = TransportErrorCode.RATE_LIMITED;
+                    message = "gateway publish queue saturated";
+                } else {
+                    code = TransportErrorCode.INTERNAL_ERROR;
+                    message = "failed to publish frame to message bus";
+                }
+                sendError(channel, code, message, envelope.getChannel(), envelope.getId());
+                return;
+            }
+            if (envelope.isAckRequired() && envelope.getId() != null) {
+                sendEnvelope(channel, WSEnvelope.builder(WSFrameType.ACK)
+                        .ackId(envelope.getId())
+                        .channel(envelope.getChannel())
+                        .serverTimestamp(System.currentTimeMillis())
+                        .build(), "publish_ack");
             }
         });
     }
@@ -305,9 +379,20 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
     }
 
     private void sendError(Channel channel, TransportErrorCode code, String message, String targetChannel) {
+        sendError(channel, code, message, targetChannel, null);
+    }
+
+    private void sendError(Channel channel, TransportErrorCode code, String message, String targetChannel, String ackId) {
         sendEnvelope(channel, WSEnvelope.builder(WSFrameType.ERROR)
-                .channel(targetChannel).serverTimestamp(System.currentTimeMillis())
-                .payload(Map.of("code", code.code(), "message", message)).build(), "error");
+                .ackId(ackId)
+                .channel(targetChannel)
+                .serverTimestamp(System.currentTimeMillis())
+                .payload(Map.of("code", code.code(), "message", message))
+                .build(), "error");
+    }
+
+    private static boolean isRateLimitedFrameType(WSFrameType type) {
+        return type == WSFrameType.DATA || type == WSFrameType.SUBSCRIBE || type == WSFrameType.UNSUBSCRIBE;
     }
 
     private static String extractQueryToken(String uri) {

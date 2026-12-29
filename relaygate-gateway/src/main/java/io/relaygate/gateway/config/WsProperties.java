@@ -19,6 +19,8 @@ public class WsProperties {
     private long shutdownChannelCloseMillis = 5_000;
     private long shutdownQuietPeriodMillis = 1_000;
     private long shutdownTimeoutMillis = 10_000;
+    private double inboundRateLimitPerSecond = 2_000.0;
+    private int inboundRateLimitBurst = 4_000;
 
     public int getPort() {
         return port;
@@ -130,5 +132,21 @@ public class WsProperties {
 
     public void setShutdownTimeoutMillis(long shutdownTimeoutMillis) {
         this.shutdownTimeoutMillis = shutdownTimeoutMillis;
+    }
+
+    public double getInboundRateLimitPerSecond() {
+        return inboundRateLimitPerSecond;
+    }
+
+    public void setInboundRateLimitPerSecond(double inboundRateLimitPerSecond) {
+        this.inboundRateLimitPerSecond = Math.max(0.0, inboundRateLimitPerSecond);
+    }
+
+    public int getInboundRateLimitBurst() {
+        return inboundRateLimitBurst;
+    }
+
+    public void setInboundRateLimitBurst(int inboundRateLimitBurst) {
+        this.inboundRateLimitBurst = Math.max(1, inboundRateLimitBurst);
     }
 }

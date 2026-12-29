@@ -9,19 +9,26 @@ import io.relaygate.gateway.netty.ChannelWriteSupport;
 import io.relaygate.gateway.netty.ConnectionRegistry;
 import io.relaygate.gateway.routing.TopicSlotClaimer;
 import io.relaygate.protocol.ChannelName;
+import io.relaygate.protocol.GatewayTransportException;
 import io.relaygate.protocol.WSEnvelope;
 import io.relaygate.protocol.WSFrameType;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * HTTP ingest and operational endpoints for Control Plane publishing, stats, and quick token issuance.
@@ -78,7 +85,23 @@ public class GatewayHttpController {
                 .persist(req.persist())
                 .payload(req.payload())
                 .build();
-        messageBus.publish(envelope);
+        try {
+            messageBus.publish(envelope).get(3, TimeUnit.SECONDS);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RejectedExecutionException) {
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "gateway publish queue saturated", cause);
+            }
+            if (cause instanceof GatewayTransportException gte) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, gte.getMessage(), gte);
+            }
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "failed to publish frame to message bus", cause);
+        } catch (TimeoutException e) {
+            throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "timed out publishing frame to message bus", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "interrupted while publishing frame", e);
+        }
         return ResponseEntity.accepted().body(Map.of(
                 "accepted", true,
                 "id", msgId,

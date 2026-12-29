@@ -22,6 +22,8 @@ relaygate:
     http-idle-timeout-seconds: 5
     shutdown-drain-millis: 3000
     shutdown-channel-close-millis: 5000
+    inbound-rate-limit-per-second: 2000
+    inbound-rate-limit-burst: 4000
   ring-buffer:
     storage: memory
     key-prefix: "rg:rb:"
@@ -56,6 +58,10 @@ relaygate:
     async-acks: true
     sync-commits: true
     poll-timeout-while-paused-millis: 5
+    producer-max-block-ms: 500
+    producer-request-timeout-ms: 3000
+    producer-delivery-timeout-ms: 5000
+    stale-route-sweep-interval-millis: 60000
   control:
     base-url: ""
     acl-enforced: false
@@ -65,12 +71,13 @@ relaygate:
   ack:
     timeout-millis: 30000
     max-retries: 3
-    scan-interval-millis: 5000
+    max-pending: 50000
   auth:
     required: false
     jwt-secret: "relaygate-dev-secret-key-change-me-in-production-32bytes"
     token-ttl-seconds: 86400
   executor:
+    publish-stripes: 16
     route-stripes: 16
     delivery-stripes: 16
     stripe-queue-capacity: 4096

@@ -76,11 +76,14 @@ public class ChannelInstanceRoutingService implements ChannelRouteRegistry {
             return;
         }
         try {
-            redisStore.releaseRouteReference(
+            long removed = redisStore.releaseRouteReference(
                     replicaKey(channel, instanceTopic),
                     routeKey(channel),
                     instanceTopic,
                     slotClaimer.claimedRouteMember(connectorId));
+            if (removed == 2L) {
+                redisStore.srem(topicChannelsKey(instanceTopic), channel.value());
+            }
         } catch (Exception e) {
             log.warn("route deregister failed connectorId={} channel={} topic={}",
                     connectorId, channel.value(), instanceTopic, e);
@@ -109,27 +112,38 @@ public class ChannelInstanceRoutingService implements ChannelRouteRegistry {
         if (instanceTopic == null) {
             return 0;
         }
-        Set<String> activeOwners = slotClaimer.activeOwnersForTopic(instanceTopic);
-        String replicaKey = replicaKey(channel, instanceTopic);
+        return pruneStaleMembersForTopic(channel, instanceTopic, slotClaimer.activeOwnersForTopic(instanceTopic));
+    }
+
+    private int pruneStaleMembersForTopic(ChannelName channel, String targetTopic, Set<String> activeOwners) {
+        String replicaKey = replicaKey(channel, targetTopic);
         String routeKey = routeKey(channel);
         Set<String> members = redisStore.smembers(replicaKey);
         if (members.isEmpty()) {
+            if (activeOwners.isEmpty() || targetTopic.equals(slotClaimer.claimedTopic())) {
+                redisStore.srem(topicChannelsKey(targetTopic), channel.value());
+            }
             return 0;
         }
         int pruned = 0;
+        boolean emptied = false;
         for (String member : members) {
             int sep = member.indexOf("::");
             String ownerId = sep > 0 ? member.substring(0, sep) : "";
             if (!ownerId.equals(slotClaimer.instanceId()) && !activeOwners.contains(ownerId)) {
-                if (redisStore.releaseRouteReference(replicaKey, routeKey, instanceTopic, member) > 0) {
+                long result = redisStore.releaseRouteReference(replicaKey, routeKey, targetTopic, member);
+                if (result > 0) {
                     pruned++;
+                    if (result == 2L) {
+                        emptied = true;
+                    }
                 }
             }
         }
         if (pruned > 0) {
-            log.info("pruned stale route members channel={} topic={} pruned={}", channel.value(), instanceTopic, pruned);
-            if (redisStore.smembers(replicaKey).isEmpty()) {
-                redisStore.srem(topicChannelsKey(instanceTopic), channel.value());
+            log.info("pruned stale route members channel={} topic={} pruned={}", channel.value(), targetTopic, pruned);
+            if (emptied || redisStore.smembers(replicaKey).isEmpty()) {
+                redisStore.srem(topicChannelsKey(targetTopic), channel.value());
             }
         }
         return pruned;
@@ -141,13 +155,33 @@ public class ChannelInstanceRoutingService implements ChannelRouteRegistry {
         if (instanceTopic == null) {
             return 0;
         }
-        Set<String> trackedChannels = redisStore.smembers(topicChannelsKey(instanceTopic));
+        return sweepStaleRoutesForTopic(instanceTopic, slotClaimer.activeOwnersForTopic(instanceTopic));
+    }
+
+    @Override
+    public int sweepStaleRoutesAcrossPool() {
+        String ownTopic = slotClaimer.claimedTopic();
+        int totalPruned = 0;
+        for (String topic : slotClaimer.instanceTopicPool()) {
+            Set<String> activeOwners = slotClaimer.activeOwnersForTopic(topic);
+            // Live peers sweep their own claimed topic on startup and lazily on Hop-2;
+            // cross-pool sweeping only needs to scan abandoned topics with zero active slot owners.
+            if (!activeOwners.isEmpty() || topic.equals(ownTopic)) {
+                continue;
+            }
+            totalPruned += sweepStaleRoutesForTopic(topic, activeOwners);
+        }
+        return totalPruned;
+    }
+
+    private int sweepStaleRoutesForTopic(String targetTopic, Set<String> activeOwners) {
+        Set<String> trackedChannels = redisStore.smembers(topicChannelsKey(targetTopic));
         int totalPruned = 0;
         for (String rawChannel : trackedChannels) {
             try {
-                totalPruned += pruneStaleMembers(ChannelName.parse(rawChannel));
+                totalPruned += pruneStaleMembersForTopic(ChannelName.parse(rawChannel), targetTopic, activeOwners);
             } catch (Exception e) {
-                log.warn("stale route sweep skipped channel={} topic={}", rawChannel, instanceTopic, e);
+                log.warn("stale route sweep skipped channel={} topic={}", rawChannel, targetTopic, e);
             }
         }
         return totalPruned;

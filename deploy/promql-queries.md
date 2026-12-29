@@ -68,5 +68,18 @@ min by (instance) (relaygate_slot_lease_healthy)
 # 活跃长连接数、活跃频道数与亲和线程池积压
 sum by (instance) (relaygate_connections_active)
 sum by (instance) (relaygate_channels_active)
-sum by (instance) (relaygate_executor_route_queued + relaygate_executor_delivery_queued)
+sum by (instance) (relaygate_executor_publish_queued + relaygate_executor_route_queued + relaygate_executor_delivery_queued)
+
+# 单连接入站限流拦截速率与时间轮待确认 ACK 堆积 / 溢出丢弃
+sum by (instance) (rate(relaygate_inbound_rate_limited_total[1m]))
+sum by (instance) (relaygate_ack_pending)
+sum by (instance) (relaygate_ack_overflow_dropped)
+
+# Kafka 分区级滑动水位：在途偏移量、批提交速率、背压暂停分区数与失败回拨重试
+sum by (instance) (relaygate_kafka_watermark_inflight)
+sum by (instance) (rate(relaygate_kafka_watermark_commits_total[1m]))
+sum by (instance) (relaygate_kafka_watermark_paused_partitions)
+sum by (instance) (rate(relaygate_kafka_watermark_seek_retries_total[5m]))
 ```
+
+> 开箱即用的 Grafana 面板已沉淀在 [deploy/grafana-dashboard.json](grafana-dashboard.json)，可直接导入 Grafana 使用。

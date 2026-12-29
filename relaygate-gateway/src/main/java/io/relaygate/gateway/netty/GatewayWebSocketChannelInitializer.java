@@ -108,7 +108,9 @@ public class GatewayWebSocketChannelInitializer extends ChannelInitializer<Socke
                 jwtTokenService,
                 metrics,
                 authRequired,
-                wsConfig.getMaxMissedHeartbeats()
+                wsConfig.getMaxMissedHeartbeats(),
+                wsConfig.getInboundRateLimitPerSecond(),
+                wsConfig.getInboundRateLimitBurst()
         ));
     }
 }

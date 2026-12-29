@@ -67,6 +67,7 @@ public class GatewayProperties {
         private long timeoutMillis = 30_000;
         private int maxRetries = 3;
         private long scanIntervalMillis = 5_000;
+        private int maxPending = 50_000;
 
         public long getTimeoutMillis() {
             return timeoutMillis;
@@ -90,6 +91,14 @@ public class GatewayProperties {
 
         public void setScanIntervalMillis(long scanIntervalMillis) {
             this.scanIntervalMillis = scanIntervalMillis;
+        }
+
+        public int getMaxPending() {
+            return maxPending;
+        }
+
+        public void setMaxPending(int maxPending) {
+            this.maxPending = Math.max(1, maxPending);
         }
     }
 
@@ -124,9 +133,18 @@ public class GatewayProperties {
     }
 
     public static class Executor {
+        private int publishStripes = 16;
         private int routeStripes = 16;
         private int deliveryStripes = 16;
         private int stripeQueueCapacity = 4_096;
+
+        public int getPublishStripes() {
+            return publishStripes;
+        }
+
+        public void setPublishStripes(int publishStripes) {
+            this.publishStripes = publishStripes;
+        }
 
         public int getRouteStripes() {
             return routeStripes;

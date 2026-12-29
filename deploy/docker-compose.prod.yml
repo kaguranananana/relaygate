@@ -80,12 +80,16 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
     environment:
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/rg_control?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
       SPRING_DATASOURCE_USERNAME: relaygate
       SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD required}
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
+      RELAYGATE_CONTROL_KAFKA_ARCHIVE_ENABLED: ${RELAYGATE_CONTROL_KAFKA_ARCHIVE_ENABLED:-true}
+      RELAYGATE_CONTROL_KAFKA_ARCHIVE_BOOTSTRAP_SERVERS: kafka:9092
       RELAYGATE_CONTROL_JWT_SECRET: ${RELAYGATE_JWT_SECRET:?RELAYGATE_JWT_SECRET required}
       RELAYGATE_CONTROL_INTERNAL_SECRET: ${RELAYGATE_INTERNAL_SECRET:?RELAYGATE_INTERNAL_SECRET required}
       RELAYGATE_CONTROL_ADMIN_SECRET: ${RELAYGATE_ADMIN_SECRET:?RELAYGATE_ADMIN_SECRET required}

@@ -45,6 +45,7 @@ public class GatewayMetrics {
     private final Counter watermarkCommitsTotal;
     private final Counter watermarkCommitRecordsTotal;
     private final Counter watermarkSeekRetriesTotal;
+    private final Counter inboundRateLimitedTotal;
     private final List<PartitionOffsetWatermarkTracker> watermarkTrackers = new CopyOnWriteArrayList<>();
 
     public GatewayMetrics(MeterRegistry registry) {
@@ -159,6 +160,9 @@ public class GatewayMetrics {
                 .register(registry);
         this.watermarkSeekRetriesTotal = Counter.builder("relaygate.kafka.watermark.seek_retries")
                 .description("Total Kafka partition seek retries triggered by failed watermark heads")
+                .register(registry);
+        this.inboundRateLimitedTotal = Counter.builder("relaygate.inbound.rate_limited")
+                .description("Total inbound WebSocket frames rejected by per-connection token bucket rate limiting")
                 .register(registry);
 
         Gauge.builder("relaygate.kafka.watermark.inflight", watermarkTrackers, list -> {
@@ -333,5 +337,9 @@ public class GatewayMetrics {
 
     public void incrementWatermarkSeekRetries() {
         watermarkSeekRetriesTotal.increment();
+    }
+
+    public void incrementInboundRateLimited() {
+        inboundRateLimitedTotal.increment();
     }
 }

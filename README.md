@@ -9,10 +9,10 @@ RelayGate 连接手机、Web 控制台与远端 Agent 执行设备。用户可�
 ## 核心架构特性
 
 - **纯管道与统一连接者**：网关不解析业务 `payload`、不当状态权威；前端 UI 与本机 Agent Daemon 在网关视角下平等抽象为 Connector，基于强类型 `ChannelName` 路由。
-- **Netty 生产级防护**：高低水位线（`Channel.isWritable()`）出站反压 + 显式 `ByteBuf.release()` 防 Direct Memory OOM + 补发水位节流；`SmartLifecycle` 分阶段优雅停机（先关监听端口 → 广播 `RECONNECT` → Drain 窗口排空在途帧 → Kafka `leaveGroup` → Redis Lua 立即释放槽位）。
-- **断线续传 Ring Buffer**：基于 Redis **ZSet + Hash + Lua 原子脚本**实现 per-channel 幂等写入与 `lastSeq` 断线补发；分布式锁 + 异步分批 `trim` 防大 Key 阻塞；超窗返回 `cursor_expired` 降级由控制面 MySQL 冷回源。
-- **多实例两跳精准路由 & 竞态根治**：Redis `SETNX + TTL` 续租槽位认领 + Kafka 总线/实例 Topic 两跳精准路由消除 $O(N)$ 广播；连接级引用 Set（`instanceId::connectorId`）+ `{channel}` Hash Tag + 双 Key Lua 脚本 + 原子 `SubscriptionRegistry.compute` 彻底根治并发“一订一退”路由误删丢消息。
-- **Prometheus 全链路可观测性**：内置端到端延迟直方图（`relaygate.delivery.latency`）、两跳耗时拆分（`hop1`/`hop2`）、入出站帧大小分桶、补发/超窗计数与 Netty Pooled Direct Memory 指标，配套 [PromQL 查询清单](deploy/promql-queries.md)。
+- **Netty 生产级防护**：Linux `Epoll` / macOS `NIO` 自适应 + `TCP_NODELAY`；高低水位线（`Channel.isWritable()`）出站反压 + 显式 `ByteBuf.release()` 防 Direct Memory OOM + 补发水位节流；单连接无锁令牌桶入站限流（`rate_limited`）；Netty `HashedWheelTimer` 时间轮有界 ACK 重传；`SmartLifecycle` 分阶段优雅停机（先关监听端口 → 广播 `RECONNECT` → Drain 窗口排空在途帧 → Kafka `leaveGroup` → Redis Lua 立即释放槽位）。
+- **断线续传 Ring Buffer & 无缝冷归档**：基于 Redis **ZSet + Hash + Lua 原子脚本**实现 per-channel 幂等写入与 `lastSeq` 断线补发；分布式锁 + 异步分批 `trim` 防大 Key 阻塞；控制面支持独立 Kafka 消费组（`rg-control-archiver`）消费 Hop-1 已定序的 `rg.inst.*` 幂等落 MySQL，超窗 `cursor_expired` 无缝冷回源。
+- **多实例两跳精准路由 & 竞态根治**：有界亲和发布池隔离 Kafka Producer（`max.block.ms=500ms`，不阻塞 EventLoop）并支持上行 `PUBLISH_ACK` / 失败回执；Redis `SETNX + TTL` 续租槽位认领 + Kafka 总线/实例 Topic 两跳精准路由消除 $O(N)$ 广播；连接级引用 Set（`instanceId::connectorId`）+ `{channel}` Hash Tag + 双 Key Lua 脚本 + 弃置 Topic 僵尸路由巡检根治并发“一订一退”路由误删与永久宕机泄漏。
+- **Prometheus / Grafana 全链路可观测性**：内置端到端延迟直方图（`relaygate.delivery.latency`）、两跳耗时拆分（`hop1`/`hop2`）、入出站帧大小分桶、单连接限流/反压/超窗计数与 Netty Pooled Direct Memory 指标，配套 [PromQL 查询清单](deploy/promql-queries.md) 与 [Grafana 面板](deploy/grafana-dashboard.json)。
 
 ## 实验记录与适用范围
 
@@ -31,7 +31,7 @@ RelayGate 连接手机、Web 控制台与远端 Agent 执行设备。用户可�
 ## 快速开始与一键复现压测
 
 ```bash
-# 1. 运行全部 5 模块单元测试与并发/指标回归测试（21/21）
+# 1. 运行全部 5 模块单元测试与并发/指标/加固回归测试（77/77）
 mvn clean test
 
 # 2. 一键启动 3 节点 Gateway + Kafka KRaft + Redis 7 + MySQL 8 + Control + Prometheus 集群
@@ -39,8 +39,10 @@ mvn -DskipTests package
 docker compose -f deploy/docker-compose.yml up -d --build
 node scripts/verify-cluster-m2.mjs
 
-# 3. 一键复现 M3 全部 4 组压测与故障/竞态对照实验
+# 3. 一键复现 M3 全部 4 组压测与故障/竞态对照实验，以及 M5 吞吐 / 万级连接 / 5 分钟混沌压测
 node scripts/bench/run-all.mjs
+node scripts/bench/agent-infra-stream.mjs --tag clean2-wm-s700 --round 1 --streams 700 --seconds 30 --hz 10 --payload-bytes 256 --bus-mode kafka
+node scripts/bench/agent-infra-conn-capacity.mjs --tag cap-single --target 5000 --hold-sec 60
 
 # 4. 清理测试集群
 docker compose -f deploy/docker-compose.yml down -v
@@ -69,4 +71,5 @@ RELAYGATE_SERVER=http://<云主机IP>:8080 RELAYGATE_PASSCODE=<你的口令> ./s
 - [x] **M2**：Kafka 三模式两跳精准路由 + TTL 槽位续租与栅栏 + 双 Key Lua 竞态根治 + MySQL 控制面与 3 节点集群
 - [x] **M3**：Prometheus 可观测性 + 4 组自动化压测与故障/竞态对照演练 + 实测报告落盘
 - [x] **M4**：公网云主机部署（Kafka + 双节点 Gateway + Nginx 负载均衡 + 口令鉴权 + 手机 H5 与 Daemon 自愈重连）与真机端到端验收
-- [x] **M5**：Codex & Antigravity 桌面原会话接续 + `clientRequestId` 可靠指令状态机与断线对账 + Kafka 分区级滑动水位批提交与失败回拨自愈 + 3 节点集群同口径压测 / 4 窗口故障注入 / 5 分钟混沌稳态验证（55/55 全绿 + 2 轮独立审查 `No issues found.`）
+- [x] **M5**：Codex & Antigravity 桌面原会话接续 + `clientRequestId` 可靠指令状态机与断线对账 + Kafka 分区级滑动水位批提交与失败回拨自愈 + 3 节点集群空载三大成熟基线压测（700 路 7,000 msg/s 零积压 P50 `9.3ms`） / 单节点 10,000 真实长连接容量画像 / 4 窗口故障注入 / 5 分钟 0 缺失混合混沌稳态验证
+- [x] **M5+ 生产加固**：Daemon 24h JWT 自动续期与重连 `lastSeq` 补发 + Gateway 非阻塞发布隔离 / `PUBLISH_ACK` / 单连接令牌桶限流 / Linux `Epoll` + `TCP_NODELAY` / Netty `HashedWheelTimer` 时间轮 ACK + Control `rg-control-archiver` 独立 Kafka 消费组冷归档 + Grafana 面板（77/77 全绿 + 独立审查 `No issues found.`）

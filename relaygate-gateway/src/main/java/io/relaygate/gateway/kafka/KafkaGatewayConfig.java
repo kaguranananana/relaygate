@@ -40,6 +40,9 @@ import org.springframework.kafka.listener.ContainerProperties;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Wires Kafka producer/consumers, Redis TTL slot claimer with lease-loss consumer fencing,
@@ -61,22 +64,40 @@ public class KafkaGatewayConfig {
 
     @Bean
     public KafkaTemplate<String, String> relayGateKafkaTemplate(GatewayProperties properties) {
+        KafkaRoutingProperties kafka = properties.getKafka();
         Map<String, Object> config = new HashMap<>();
-        config.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, properties.getKafka().getBootstrapServers());
+        config.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers());
         config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
         config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
         config.put(ProducerConfig.ACKS_CONFIG, "all");
         config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
-        config.put(ProducerConfig.LINGER_MS_CONFIG, properties.getKafka().getProducerLingerMs());
+        config.put(ProducerConfig.LINGER_MS_CONFIG, kafka.getProducerLingerMs());
+        config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, kafka.getProducerMaxBlockMs());
+        config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, kafka.getProducerRequestTimeoutMs());
+        config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG,
+                Math.max(kafka.getProducerDeliveryTimeoutMs(), kafka.getProducerRequestTimeoutMs() + kafka.getProducerLingerMs()));
         return new KafkaTemplate<>(new DefaultKafkaProducerFactory<>(config));
+    }
+
+    @Bean(destroyMethod = "close")
+    public ChannelAffinityExecutor publishAffinityExecutor(GatewayProperties properties, MeterRegistry meterRegistry) {
+        ChannelAffinityExecutor executor = new ChannelAffinityExecutor(
+                "rg-publish",
+                properties.getExecutor().getPublishStripes(),
+                properties.getExecutor().getStripeQueueCapacity());
+        Gauge.builder("relaygate.executor.publish.queued", executor, ChannelAffinityExecutor::totalQueuedTasks)
+                .register(meterRegistry);
+        return executor;
     }
 
     @Bean
     public KafkaMessageBus kafkaMessageBus(KafkaTemplate<String, String> kafkaTemplate,
                                            WSEnvelopeCodec codec,
                                            GatewayProperties properties,
+                                           @Qualifier("publishAffinityExecutor") ChannelAffinityExecutor publishAffinityExecutor,
                                            MeterRegistry meterRegistry) {
-        return new KafkaMessageBus(kafkaTemplate, codec, properties.getKafka().getBusTopic(), meterRegistry);
+        return new KafkaMessageBus(
+                kafkaTemplate, codec, properties.getKafka().getBusTopic(), publishAffinityExecutor, meterRegistry);
     }
 
     @Bean(destroyMethod = "close")
@@ -132,6 +153,28 @@ public class KafkaGatewayConfig {
         // Sweep stale route members left behind by any crashed predecessor on the newly claimed topic.
         routing.sweepStaleRoutesForClaimedTopic();
         return routing;
+    }
+
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(prefix = "relaygate", name = "bus-mode", havingValue = "kafka")
+    public AutoCloseable staleRoutePoolSweeper(ChannelRouteRegistry routeRegistry, GatewayProperties properties) {
+        long intervalMs = properties.getKafka().getStaleRouteSweepIntervalMillis();
+        if (intervalMs <= 0L) {
+            return () -> { };
+        }
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "relaygate-stale-route-sweeper");
+            t.setDaemon(true);
+            return t;
+        });
+        scheduler.scheduleWithFixedDelay(() -> {
+            try {
+                routeRegistry.sweepStaleRoutesAcrossPool();
+            } catch (Exception ignored) {
+                // Best-effort background cleanup; individual channel errors are logged inside routing service.
+            }
+        }, intervalMs, intervalMs, TimeUnit.MILLISECONDS);
+        return scheduler::shutdownNow;
     }
 
     @Bean
