@@ -5,26 +5,33 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="theme-color" content="#0b111e" />
+  <meta name="theme-color" content="#0c0f17" />
   <title>RelayGate</title>
   <style>
     :root {
-      --bg: #0b111e;
-      --surface: #11192b;
-      --surface-2: #172136;
-      --border: #23304a;
-      --text: #e6edf7;
-      --muted: #8b9bb4;
+      --bg: #0c0f17;
+      --sidebar: #111622;
+      --surface: #161d2d;
+      --surface-hover: #1c2538;
+      --border: #232d42;
+      --text: #e8eef8;
+      --text-soft: #b6c2d6;
+      --muted: #7f8fa8;
       --accent: #38bdf8;
-      --accent-dim: rgba(56, 189, 248, 0.14);
-      --ok: #22c55e;
-      --warn: #f59e0b;
-      --danger: #ef4444;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --agy: #a78bfa;
+      --agy-soft: rgba(167, 139, 250, 0.14);
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+      --user-bubble: #1d3a5c;
+      --user-border: rgba(56, 189, 248, 0.28);
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
       --safe-top: env(safe-area-inset-top, 0px);
       --safe-bottom: env(safe-area-inset-bottom, 0px);
     }
+
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     html, body {
       margin: 0;
@@ -35,26 +42,22 @@
       background: var(--bg);
       color: var(--text);
       font-family: var(--sans);
-      font-size: 15px;
-      line-height: 1.45;
+      font-size: 14.5px;
+      line-height: 1.55;
     }
-    button, input, textarea {
+    button, input, textarea, select {
       font-family: inherit;
       color: inherit;
     }
-    button {
-      border: none;
-      cursor: pointer;
-      background: transparent;
-    }
+    button { border: none; background: transparent; cursor: pointer; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
 
     /* Auth Overlay */
     #authScreen {
       position: fixed;
       inset: 0;
-      z-index: 50;
-      background: radial-gradient(circle at 20% 0%, rgba(56, 189, 248, 0.12), transparent 55%), var(--bg);
+      z-index: 60;
+      background: radial-gradient(circle at 25% 10%, rgba(56, 189, 248, 0.12), transparent 55%), var(--bg);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -63,202 +66,561 @@
     #authScreen.hidden { display: none; }
     .auth-card {
       width: 100%;
-      max-width: 380px;
-      background: var(--surface);
+      max-width: 360px;
+      background: var(--sidebar);
       border: 1px solid var(--border);
       border-radius: 18px;
-      padding: 24px 20px;
+      padding: 24px 22px;
       display: flex;
       flex-direction: column;
       gap: 14px;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
     }
     .brand {
       display: flex;
       align-items: center;
       gap: 10px;
-      font-size: 20px;
+      font-size: 17px;
       font-weight: 700;
       letter-spacing: -0.02em;
     }
     .brand-mark {
-      width: 32px;
-      height: 32px;
-      border-radius: 9px;
-      background: linear-gradient(135deg, #38bdf8, #2563eb);
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #38bdf8, #6366f1);
       display: grid;
       place-items: center;
-      font-family: var(--mono);
-      font-size: 15px;
-      color: #061224;
-      font-weight: 800;
-    }
-    .field {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .field label {
       font-size: 12px;
-      color: var(--muted);
-      font-weight: 500;
+      font-weight: 800;
+      color: #fff;
+      flex-shrink: 0;
     }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field label { font-size: 12px; color: var(--muted); font-weight: 500; }
     .field input {
       width: 100%;
-      padding: 12px 13px;
-      border-radius: 11px;
-      border: 1px solid var(--border);
       background: var(--bg);
-      font-size: 16px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 14px;
       outline: none;
     }
     .field input:focus { border-color: var(--accent); }
-    .btn-primary {
-      width: 100%;
-      padding: 12px 16px;
-      border-radius: 11px;
-      background: var(--accent);
-      color: #051829;
-      font-size: 15px;
-      font-weight: 700;
-    }
-    .btn-ghost {
-      padding: 8px 12px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: var(--surface-2);
-      color: var(--text);
-      font-size: 13px;
-      font-weight: 500;
-    }
+    .adv-toggle { align-self: flex-start; font-size: 12px; color: var(--muted); padding: 2px 0; }
+    .adv-box { display: none; flex-direction: column; gap: 10px; }
+    .adv-box.open { display: flex; }
     .auth-err {
-      color: #fca5a5;
-      background: rgba(239, 68, 68, 0.14);
-      border: 1px solid rgba(239, 68, 68, 0.3);
-      border-radius: 10px;
-      padding: 9px 11px;
-      font-size: 13px;
+      font-size: 12.5px;
+      color: #fecaca;
+      background: rgba(248, 113, 113, 0.14);
+      border: 1px solid rgba(248, 113, 113, 0.3);
+      border-radius: 9px;
+      padding: 8px 10px;
       display: none;
     }
     .auth-err.show { display: block; }
-    .adv-toggle {
-      font-size: 12px;
-      color: var(--muted);
-      text-align: left;
-      padding: 2px 0;
+    .btn-primary {
+      width: 100%;
+      background: var(--accent);
+      color: #08121f;
+      font-weight: 600;
+      font-size: 14px;
+      padding: 10px 14px;
+      border-radius: 10px;
     }
-    .adv-box { display: none; flex-direction: column; gap: 10px; }
-    .adv-box.open { display: flex; }
+    .btn-primary:hover { filter: brightness(1.06); }
 
-    /* App Shell */
-    #app {
+    /* Shell Layout: Desktop Two-Column / Mobile Slide Drawer */
+    #shell {
+      display: flex;
       height: 100dvh;
+      width: 100%;
+      overflow: hidden;
+    }
+
+    #drawerBackdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      background: rgba(0, 0, 0, 0.55);
+      display: none;
+    }
+    #drawerBackdrop.open { display: block; }
+
+    #sidebar {
+      width: 312px;
+      flex-shrink: 0;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      background: var(--bg);
+      height: 100%;
+      padding-top: var(--safe-top);
+      padding-bottom: var(--safe-bottom);
+      z-index: 40;
     }
-    header {
-      padding: calc(10px + var(--safe-top)) 12px 10px;
-      background: var(--surface);
-      border-bottom: 1px solid var(--border);
+
+    .sb-top {
+      padding: 12px 14px 10px;
       display: flex;
       align-items: center;
-      gap: 10px;
-      min-height: 54px;
-      flex-shrink: 0;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .sb-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
     }
     .icon-btn {
-      width: 36px;
-      height: 36px;
-      border-radius: 10px;
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
       display: grid;
       place-items: center;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      font-size: 18px;
-      flex-shrink: 0;
-    }
-    .header-meta {
-      flex: 1;
-      min-width: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-    .session-title {
-      font-weight: 650;
+      color: var(--text-soft);
       font-size: 15px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      border: 1px solid transparent;
     }
-    .sub-bar {
+    .icon-btn:hover {
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .icon-btn.spinning { animation: spin 0.9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .sb-device-row {
+      padding: 0 14px 10px;
       display: flex;
       align-items: center;
-      gap: 6px;
-      font-size: 12px;
-      color: var(--muted);
-      font-family: var(--mono);
+      gap: 8px;
+    }
+    .device-select-wrap {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 0 10px;
+      height: 34px;
     }
     .dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
       background: var(--danger);
       flex-shrink: 0;
     }
-    .dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(34, 197, 94, 0.55); }
+    .dot.on { background: var(--ok); }
     .dot.wait { background: var(--warn); }
-    .stop-btn {
-      padding: 7px 12px;
-      border-radius: 9px;
-      background: rgba(239, 68, 68, 0.16);
-      border: 1px solid rgba(239, 68, 68, 0.45);
-      color: #fca5a5;
+    #deviceSelect {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
       font-size: 13px;
-      font-weight: 600;
-      flex-shrink: 0;
+      font-weight: 500;
+      color: var(--text);
+      min-width: 0;
     }
-    .stop-btn.active {
-      background: var(--danger);
-      border-color: var(--danger);
-      color: #fff;
+    #deviceSelect option { background: var(--sidebar); color: var(--text); }
+
+    .tab-bar {
+      margin: 0 14px 10px;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 3px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+    }
+    .tab-btn {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+      padding: 6px 4px;
+      border-radius: 7px;
+      text-align: center;
+      white-space: nowrap;
+      transition: background 0.12s, color 0.12s;
+    }
+    .tab-btn:hover { color: var(--text-soft); }
+    .tab-btn.active {
+      background: var(--surface-hover);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .tab-count {
+      font-size: 10.5px;
+      color: var(--muted);
+      margin-left: 2px;
+    }
+    .tab-btn.active .tab-count { color: var(--accent); }
+
+    .search-wrap {
+      padding: 0 14px 10px;
+    }
+    #searchInput {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 7px 10px;
+      font-size: 13px;
+      outline: none;
+    }
+    #searchInput:focus { border-color: var(--accent); }
+    #searchInput::placeholder { color: var(--muted); }
+
+    #convList {
+      flex: 1;
+      overflow-y: auto;
+      padding: 2px 10px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .conv-item {
+      width: 100%;
+      text-align: left;
+      padding: 9px 10px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .conv-item:hover { background: var(--surface); }
+    .conv-item.active {
+      background: var(--surface-hover);
+      border-color: rgba(56, 189, 248, 0.35);
+    }
+    .conv-title {
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .conv-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--muted);
+      min-width: 0;
+    }
+    .src-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--muted);
+    }
+    .src-dot.codex { background: var(--accent); }
+    .src-dot.antigravity { background: var(--agy); }
+    .src-dot.shell { background: var(--ok); }
+    .conv-proj {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--text-soft);
+    }
+    .conv-time {
+      margin-left: auto;
+      flex-shrink: 0;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .list-empty {
+      padding: 28px 14px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
     }
 
-    /* Stream Area */
+    .sb-foot {
+      padding: 10px 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .sb-user {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sb-foot-btns { display: flex; gap: 4px; }
+    .btn-subtle {
+      font-size: 12px;
+      color: var(--muted);
+      padding: 5px 8px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+    }
+    .btn-subtle:hover {
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--text);
+    }
+
+    /* Main Chat Area */
+    #main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      background: var(--bg);
+      padding-top: var(--safe-top);
+    }
+
+    header {
+      height: 54px;
+      flex-shrink: 0;
+      padding: 0 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: rgba(12, 15, 23, 0.85);
+      backdrop-filter: blur(8px);
+    }
+    #menuBtn { display: none; }
+    .head-info {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .head-title {
+      font-size: 15px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .pill-tag {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+      background: var(--surface);
+    }
+    .pill-tag.codex {
+      color: #7dd3fc;
+      background: var(--accent-soft);
+      border-color: rgba(56, 189, 248, 0.3);
+    }
+    .pill-tag.antigravity {
+      color: #ddd6fe;
+      background: var(--agy-soft);
+      border-color: rgba(167, 139, 250, 0.32);
+    }
+    .head-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .stop-btn {
+      display: none;
+      padding: 5px 11px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      background: rgba(248, 113, 113, 0.16);
+      color: #fca5a5;
+      border: 1px solid rgba(248, 113, 113, 0.35);
+    }
+    .stop-btn.active { display: inline-flex; }
+
+    /* Message Feed */
     #feed {
       flex: 1;
       overflow-y: auto;
-      -webkit-overflow-scrolling: touch;
-      padding: 14px 12px 18px;
+      padding: 20px 18px 24px;
+      scroll-behavior: smooth;
+    }
+    .feed-inner {
+      max-width: 820px;
+      margin: 0 auto;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 16px;
     }
-    .empty-state {
-      margin: auto;
+    .welcome-empty {
+      margin: 14vh auto 0;
+      max-width: 420px;
       text-align: center;
       color: var(--muted);
-      font-size: 14px;
-      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
     }
-    .bubble-me {
-      align-self: flex-end;
-      max-width: 86%;
-      background: var(--accent-dim);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      border-radius: 14px 14px 4px 14px;
-      padding: 10px 13px;
-      font-family: var(--mono);
-      font-size: 13.5px;
+    .welcome-empty h2 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .msg-row {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .msg-row.user { align-items: flex-end; }
+    .msg-row.assistant { align-items: flex-start; }
+
+    .bubble-user {
+      max-width: min(78%, 620px);
+      background: var(--user-bubble);
+      border: 1px solid var(--user-border);
+      color: #eef6ff;
+      padding: 10px 14px;
+      border-radius: 16px 16px 4px 16px;
       white-space: pre-wrap;
       word-break: break-word;
+      font-size: 14.5px;
     }
-    .run-card {
-      align-self: stretch;
+
+    .bubble-assistant {
+      width: 100%;
+      color: var(--text);
+      padding: 2px 2px;
+      font-size: 14.5px;
+      word-break: break-word;
+    }
+    .assistant-tools {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-bottom: 6px;
+    }
+    .tool-chip {
+      font-size: 11px;
+      font-family: var(--mono);
+      padding: 2px 7px;
+      border-radius: 999px;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 13px;
+      color: var(--muted);
+    }
+    .tool-chip.running {
+      color: #fde68a;
+      border-color: rgba(251, 191, 36, 0.35);
+      background: rgba(251, 191, 36, 0.1);
+    }
+
+    /* Markdown inside assistant bubbles */
+    .md p { margin: 0 0 10px; }
+    .md p:last-child { margin-bottom: 0; }
+    .md h1, .md h2, .md h3, .md h4 {
+      margin: 14px 0 8px;
+      font-weight: 600;
+      line-height: 1.35;
+      color: #f3f7ff;
+    }
+    .md h1 { font-size: 18px; }
+    .md h2 { font-size: 16px; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+    .md h3 { font-size: 15px; }
+    .md ul, .md ol { margin: 6px 0 10px; padding-left: 20px; }
+    .md li { margin: 3px 0; }
+    .md blockquote {
+      margin: 8px 0;
+      padding: 6px 12px;
+      border-left: 3px solid var(--accent);
+      background: rgba(56, 189, 248, 0.06);
+      color: var(--text-soft);
+      border-radius: 0 8px 8px 0;
+    }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
+    .md code {
+      font-family: var(--mono);
+      font-size: 12.8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: #bae6fd;
+    }
+    .md pre {
+      margin: 10px 0;
+      background: #090d14;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .md pre .code-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 5px 10px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .md pre .code-copy {
+      font-size: 11px;
+      color: var(--text-soft);
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+    }
+    .md pre .code-copy:hover { color: var(--text); border-color: var(--accent); }
+    .md pre code {
+      display: block;
+      padding: 11px 13px;
+      background: transparent;
+      border: none;
+      color: #dbeafe;
+      overflow-x: auto;
+      line-height: 1.5;
+      font-size: 12.5px;
+    }
+    .md table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0;
+      font-size: 13px;
+      display: block;
+      overflow-x: auto;
+    }
+    .md th, .md td {
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      text-align: left;
+    }
+    .md th { background: var(--surface); font-weight: 600; }
+    .md a { color: var(--accent); text-decoration: none; }
+    .md a:hover { text-decoration: underline; }
+
+    /* Live Run / Command Status Cards */
+    .run-card {
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
       overflow: hidden;
     }
     .run-head {
@@ -266,422 +628,233 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 8px 11px;
-      background: var(--surface-2);
+      padding: 8px 12px;
       border-bottom: 1px solid var(--border);
-      font-family: var(--mono);
-      font-size: 12px;
-      color: var(--muted);
+      font-size: 12.5px;
+      color: var(--text-soft);
     }
-    .run-cmd {
-      flex: 1;
+    .run-head-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
       min-width: 0;
-      white-space: nowrap;
+    }
+    .run-head-title {
       overflow: hidden;
       text-overflow: ellipsis;
-      color: var(--text);
+      white-space: nowrap;
+      font-family: var(--mono);
+      font-size: 12px;
     }
-    .run-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
+    .status-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
       flex-shrink: 0;
     }
-    .badge {
-      padding: 2px 7px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-      font-family: var(--mono);
+    .status-pill.running, .status-pill.queued {
+      background: var(--accent-soft);
+      color: #7dd3fc;
     }
-    .badge.running { background: rgba(56, 189, 248, 0.16); color: var(--accent); }
-    .badge.ok { background: rgba(34, 197, 94, 0.16); color: #86efac; }
-    .badge.fail { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
-    .badge.warn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
-    .badge.queued { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
-    .src-badge {
-      display: inline-block;
-      padding: 1px 6px;
-      border-radius: 6px;
-      font-size: 10px;
-      font-weight: 700;
-      margin-left: 6px;
-      vertical-align: middle;
-      background: rgba(148, 163, 184, 0.16);
-      color: var(--muted);
+    .status-pill.ok {
+      background: rgba(52, 211, 153, 0.14);
+      color: #6ee7b7;
     }
-    .src-badge.codex_desktop { background: rgba(56, 189, 248, 0.18); color: var(--accent); }
-    .src-badge.antigravity_desktop { background: rgba(34, 197, 94, 0.18); color: #86efac; }
-    .src-badge.managed { background: rgba(168, 85, 247, 0.16); color: #d8b4fe; }
-    .reconcile-btn {
-      padding: 2px 8px;
-      border-radius: 6px;
-      border: 1px solid rgba(245, 158, 11, 0.5);
-      background: rgba(245, 158, 11, 0.14);
-      color: #fcd34d;
-      font-size: 11px;
-      font-weight: 600;
+    .status-pill.warn {
+      background: rgba(251, 191, 36, 0.16);
+      color: #fde68a;
     }
-    .engine-lock {
-      font-size: 11.5px;
-      font-weight: 600;
-      padding: 4px 10px;
-      border-radius: 999px;
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      background: var(--accent-dim);
-      color: var(--accent);
+    .status-pill.fail {
+      background: rgba(248, 113, 113, 0.16);
+      color: #fca5a5;
     }
-    .modal-backdrop {
-      position: fixed;
-      inset: 0;
-      z-index: 60;
-      background: rgba(4, 8, 16, 0.72);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      padding: 16px;
+    .run-body {
+      padding: 12px 14px;
     }
-    .modal-backdrop.open { display: flex; }
-    .modal-card {
-      width: 100%;
-      max-width: 440px;
-      max-height: 80dvh;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
-    }
-    .modal-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 15px;
-      font-weight: 700;
-    }
-    .discover-list {
-      flex: 1;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      min-height: 90px;
-    }
-    .discover-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 10px 11px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: var(--surface-2);
-    }
-    .discover-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
-    .toast-banner {
-      position: fixed;
-      top: calc(12px + var(--safe-top));
-      left: 50%;
-      transform: translateX(-50%);
-      z-index: 70;
-      max-width: min(92vw, 420px);
-      background: #0f2538;
-      border: 1px solid var(--ok);
-      color: var(--text);
-      padding: 10px 14px;
-      border-radius: 12px;
-      font-size: 13px;
-      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
-      display: none;
-      align-items: center;
-      gap: 10px;
-    }
-    .toast-banner.show { display: flex; }
-    .history-turn {
-      align-self: stretch;
-      background: rgba(17, 25, 43, 0.72);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 9px 11px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .history-role { font-size: 11px; font-weight: 700; color: var(--muted); font-family: var(--mono); }
-    .history-text { white-space: pre-wrap; word-break: break-word; font-size: 13.5px; line-height: 1.48; }
-    .copy-btn {
-      padding: 2px 7px;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      color: var(--muted);
-      font-size: 11px;
-    }
-    .run-out {
+    .run-pre {
       margin: 0;
-      padding: 10px 11px;
       font-family: var(--mono);
       font-size: 12.5px;
-      line-height: 1.5;
       white-space: pre-wrap;
       word-break: break-word;
-      overflow-x: auto;
-      max-height: 62dvh;
+      color: #dce7f7;
+      max-height: 460px;
       overflow-y: auto;
-      color: #d8e4f5;
     }
-    .sys-pill {
-      align-self: center;
+    .run-foot {
+      padding: 6px 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
       font-size: 11.5px;
       color: var(--muted);
-      font-family: var(--mono);
-      padding: 3px 10px;
-      border-radius: 999px;
-      background: rgba(148, 163, 184, 0.08);
-      max-width: 92%;
-      text-align: center;
-      word-break: break-word;
     }
-    .tool-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      padding: 6px 11px;
-      border-bottom: 1px solid var(--border);
-      background: rgba(15, 23, 42, 0.45);
-      font-family: var(--mono);
-      font-size: 11px;
-    }
-    .tool-row:empty { display: none; }
-    .tool-chip {
-      padding: 2px 7px;
-      border-radius: 6px;
-      background: rgba(56, 189, 248, 0.12);
-      color: var(--accent);
-      border: 1px solid rgba(56, 189, 248, 0.25);
-    }
-    .tool-chip.done {
-      background: rgba(34, 197, 94, 0.12);
-      color: #86efac;
-      border-color: rgba(34, 197, 94, 0.25);
-    }
+
+    /* Approval Card */
     .approval-card {
-      align-self: stretch;
-      background: rgba(245, 158, 11, 0.08);
-      border: 1px solid rgba(245, 158, 11, 0.45);
-      border-radius: 13px;
-      padding: 11px 12px;
+      width: 100%;
+      background: rgba(251, 191, 36, 0.08);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      border-radius: 12px;
+      padding: 12px 14px;
       display: flex;
       flex-direction: column;
       gap: 8px;
     }
-    .approval-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      font-size: 12.5px;
-      font-weight: 650;
-      color: #fcd34d;
-    }
-    .approval-meta {
-      font-family: var(--mono);
-      font-size: 11.5px;
-      color: var(--muted);
-      word-break: break-all;
-    }
-    .approval-actions {
-      display: flex;
-      gap: 8px;
-    }
-    .approval-actions button {
-      flex: 1;
-      padding: 8px 10px;
-      border-radius: 9px;
-      font-size: 13px;
-      font-weight: 650;
-      border: 1px solid var(--border);
-    }
-    .btn-accept { background: rgba(34, 197, 94, 0.2); border-color: rgba(34, 197, 94, 0.5) !important; color: #86efac; }
-    .btn-decline { background: rgba(239, 68, 68, 0.18); border-color: rgba(239, 68, 68, 0.45) !important; color: #fca5a5; }
-    .btn-cancel { background: var(--surface-2); color: var(--muted); }
-    .ttft-tag {
-      font-family: var(--mono);
-      font-size: 10.5px;
-      color: var(--muted);
-      padding: 4px 11px 0;
-    }
-    .engine-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .engine-pills {
-      display: flex;
-      gap: 6px;
-    }
-    .engine-pill {
-      padding: 4px 10px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      background: var(--bg);
-      color: var(--muted);
-      font-size: 12px;
-      font-weight: 600;
-    }
-    .engine-pill.active {
-      border-color: var(--accent);
-      background: var(--accent-dim);
-      color: var(--accent);
-    }
-    .steer-btn {
-      padding: 4px 9px;
+    .approval-actions { display: flex; gap: 8px; }
+    .btn-approve {
+      padding: 6px 12px;
       border-radius: 8px;
-      border: 1px solid rgba(56, 189, 248, 0.4);
-      background: var(--accent-dim);
-      color: var(--accent);
-      font-size: 11.5px;
+      font-size: 12.5px;
       font-weight: 600;
+      background: rgba(52, 211, 153, 0.2);
+      color: #6ee7b7;
+      border: 1px solid rgba(52, 211, 153, 0.4);
+    }
+    .btn-decline {
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      background: rgba(248, 113, 113, 0.16);
+      color: #fca5a5;
+      border: 1px solid rgba(248, 113, 113, 0.35);
+    }
+
+    .sys-pill {
+      align-self: center;
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 4px 12px;
+      border-radius: 999px;
+      max-width: 90%;
+      text-align: center;
     }
 
     /* Composer */
     footer {
-      background: var(--surface);
-      border-top: 1px solid var(--border);
-      padding: 8px 10px calc(10px + var(--safe-bottom));
+      flex-shrink: 0;
+      padding: 8px 18px calc(14px + var(--safe-bottom));
+      background: linear-gradient(180deg, rgba(12, 15, 23, 0), var(--bg) 28%);
+    }
+    .composer-wrap {
+      max-width: 820px;
+      margin: 0 auto;
       display: flex;
       flex-direction: column;
       gap: 8px;
-      flex-shrink: 0;
     }
-    .chips {
-      display: flex;
+    .mode-bar {
+      display: none;
+      align-items: center;
       gap: 6px;
-      overflow-x: auto;
-      scrollbar-width: none;
     }
-    .chips::-webkit-scrollbar { display: none; }
-    .chip {
-      flex-shrink: 0;
-      padding: 5px 10px;
+    .mode-bar.show { display: flex; }
+    .mode-pill {
+      font-size: 12px;
+      padding: 4px 10px;
       border-radius: 999px;
       border: 1px solid var(--border);
-      background: var(--bg);
       color: var(--muted);
-      font-family: var(--mono);
-      font-size: 12px;
+      background: var(--sidebar);
     }
-    .composer-row {
+    .mode-pill.active {
+      color: #7dd3fc;
+      border-color: rgba(56, 189, 248, 0.45);
+      background: var(--accent-soft);
+      font-weight: 600;
+    }
+    .composer-box {
       display: flex;
       align-items: flex-end;
       gap: 8px;
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 8px 10px 8px 14px;
+      transition: border-color 0.15s;
     }
+    .composer-box:focus-within { border-color: rgba(56, 189, 248, 0.6); }
     #prompt {
       flex: 1;
-      resize: none;
-      max-height: 120px;
-      min-height: 42px;
-      padding: 10px 12px;
-      border-radius: 12px;
-      border: 1px solid var(--border);
-      background: var(--bg);
-      font-family: var(--mono);
-      font-size: 16px;
-      line-height: 1.35;
+      background: transparent;
+      border: none;
       outline: none;
+      resize: none;
+      max-height: 150px;
+      min-height: 24px;
+      font-size: 14.5px;
+      line-height: 1.5;
+      padding: 3px 0;
     }
-    #prompt:focus { border-color: var(--accent); }
+    #prompt::placeholder { color: var(--muted); }
     #sendBtn {
-      height: 42px;
-      padding: 0 16px;
-      border-radius: 12px;
+      height: 34px;
+      padding: 0 15px;
+      border-radius: 10px;
       background: var(--accent);
-      color: #051829;
-      font-size: 14px;
-      font-weight: 700;
+      color: #08121f;
+      font-weight: 600;
+      font-size: 13.5px;
+      flex-shrink: 0;
+    }
+    #sendBtn:hover { filter: brightness(1.06); }
+    .steer-btn {
+      display: none;
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      background: var(--agy-soft);
+      color: #ddd6fe;
+      border: 1px solid rgba(167, 139, 250, 0.35);
       flex-shrink: 0;
     }
 
-    /* Drawer */
-    #drawerBackdrop {
+    /* Toast */
+    .toast-banner {
       position: fixed;
-      inset: 0;
-      z-index: 40;
-      background: rgba(4, 8, 16, 0.65);
-      display: none;
-    }
-    #drawerBackdrop.open { display: block; }
-    #drawer {
-      position: fixed;
-      top: 0;
-      bottom: 0;
-      left: 0;
-      z-index: 45;
-      width: min(82vw, 310px);
+      top: calc(14px + var(--safe-top));
+      right: 18px;
+      z-index: 55;
       background: var(--surface);
-      border-right: 1px solid var(--border);
-      padding: calc(14px + var(--safe-top)) 14px calc(16px + var(--safe-bottom));
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      transform: translateX(-105%);
-      transition: transform 0.2s ease;
-    }
-    #drawer.open { transform: translateX(0); }
-    .drawer-sec {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      min-height: 0;
-    }
-    .drawer-sec.grow { flex: 1; overflow-y: auto; }
-    .sec-head {
-      display: flex;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      border-radius: 11px;
+      padding: 10px 14px;
+      font-size: 13px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      display: none;
       align-items: center;
-      justify-content: space-between;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--muted);
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
+      gap: 10px;
+      max-width: min(380px, calc(100vw - 36px));
     }
-    .item-btn {
-      width: 100%;
-      text-align: left;
-      padding: 10px 11px;
-      border-radius: 10px;
-      border: 1px solid transparent;
-      background: var(--surface-2);
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
+    .toast-banner.show { display: flex; }
+
+    /* Responsive Mobile */
+    @media (max-width: 859px) {
+      #menuBtn { display: grid; }
+      #sidebar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: min(84vw, 320px);
+        transform: translateX(-100%);
+        transition: transform 0.2s ease;
+        box-shadow: 12px 0 36px rgba(0, 0, 0, 0.5);
+      }
+      #sidebar.open { transform: translateX(0); }
+      header { padding: 0 12px; }
+      #feed { padding: 14px 12px 18px; }
+      footer { padding: 6px 12px calc(10px + var(--safe-bottom)); }
+      .bubble-user { max-width: 88%; }
     }
-    .item-btn.active {
-      border-color: var(--accent);
-      background: var(--accent-dim);
-    }
-    .item-title {
-      font-size: 14px;
-      font-weight: 600;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .item-sub {
-      font-size: 11.5px;
-      color: var(--muted);
-      font-family: var(--mono);
-    }
-    .drawer-foot {
-      display: flex;
-      gap: 8px;
-      padding-top: 8px;
-      border-top: 1px solid var(--border);
-    }
-    .drawer-foot button { flex: 1; }
   </style>
 </head>
 <body>
@@ -693,7 +866,7 @@
       </div>
       <div class="field">
         <label for="userIdInput">用户 ID</label>
-        <input id="userIdInput" autocomplete="username" placeholder="输入用户 ID" required />
+        <input id="userIdInput" autocomplete="username" placeholder="anontokyo" required />
       </div>
       <div class="field">
         <label for="passcodeInput">访问口令</label>
@@ -711,104 +884,103 @@
         </div>
       </div>
       <div class="auth-err" id="authErr"></div>
-      <button type="submit" class="btn-primary" id="loginBtn">连接控制台</button>
+      <button type="submit" class="btn-primary" id="loginBtn">进入工作台</button>
     </form>
   </section>
 
-  <div id="drawerBackdrop"></div>
-  <aside id="drawer">
-    <div class="brand">
-      <span class="brand-mark">RG</span>
-      <span id="drawerUser">RelayGate</span>
-    </div>
-    <div class="drawer-sec">
-      <div class="sec-head">
-        <span>设备</span>
-        <button class="btn-ghost" id="addDeviceBtn" style="padding:3px 8px;font-size:12px">+ 设备</button>
-      </div>
-      <div id="deviceList" style="display:flex;flex-direction:column;gap:6px"></div>
-    </div>
-    <div class="drawer-sec grow">
-      <div class="sec-head">
-        <span>会话</span>
-        <div style="display:flex;gap:5px">
-          <button class="btn-ghost" id="discoverBtn" style="padding:3px 8px;font-size:12px">发现桌面</button>
-          <button class="btn-ghost" id="addSessionBtn" style="padding:3px 8px;font-size:12px">+ 新建</button>
-        </div>
-      </div>
-      <div id="sessionList" style="display:flex;flex-direction:column;gap:6px"></div>
-    </div>
-    <div class="drawer-foot">
-      <button class="btn-ghost" id="reconnectBtn">重连</button>
-      <button class="btn-ghost" id="logoutBtn" style="color:#fca5a5">退出</button>
-    </div>
-  </aside>
-
   <div class="toast-banner" id="toastBanner">
     <span id="toastText"></span>
-    <button class="btn-ghost" id="toastCloseBtn" style="padding:2px 7px;font-size:11px">知道了</button>
+    <button class="btn-subtle" id="toastCloseBtn" style="padding:2px 6px">关闭</button>
   </div>
 
-  <div class="modal-backdrop" id="discoverModal">
-    <div class="modal-card">
-      <div class="modal-head">
-        <span>发现桌面原会话</span>
-        <button class="btn-ghost" id="discoverCloseBtn" style="padding:4px 9px">关闭</button>
-      </div>
-      <div id="discoverList" class="discover-list">
-        <div class="empty-state" style="padding:16px">点击刷新获取授权项目下的原生会话</div>
-      </div>
-      <div style="display:flex;gap:8px;justify-content:flex-end">
-        <button class="btn-ghost" id="notifyPermBtn">开启通知</button>
-        <button class="btn-primary" id="discoverRefreshBtn" style="width:auto;padding:8px 16px">刷新发现</button>
-      </div>
-    </div>
-  </div>
+  <div id="drawerBackdrop"></div>
 
-  <div id="app">
-    <header>
-      <button class="icon-btn" id="menuBtn" aria-label="菜单">☰</button>
-      <div class="header-meta" id="headerMeta">
-        <div class="session-title" id="sessionTitle">未选择会话</div>
-        <div class="sub-bar">
+  <div id="shell">
+    <aside id="sidebar">
+      <div class="sb-top">
+        <div class="brand">
+          <span class="brand-mark">RG</span>
+          <span>RelayGate</span>
+        </div>
+        <div class="sb-actions">
+          <button class="icon-btn" id="refreshBtn" title="刷新本机对话">↻</button>
+          <button class="icon-btn" id="newChatBtn" title="新建对话">＋</button>
+        </div>
+      </div>
+
+      <div class="sb-device-row">
+        <div class="device-select-wrap">
           <span class="dot" id="statusDot"></span>
-          <span id="statusText">离线</span>
-          <span>·</span>
-          <span id="deviceLabel">--</span>
+          <select id="deviceSelect" aria-label="选择设备"></select>
         </div>
       </div>
-      <button class="stop-btn" id="stopBtn">停止</button>
-    </header>
 
-    <main id="feed">
-      <div class="empty-state" id="emptyState">输入命令或指令发送到本机 Agent</div>
-    </main>
+      <div class="tab-bar" id="sourceTabs">
+        <button class="tab-btn active" data-tab="all">全部<span class="tab-count" id="cntAll"></span></button>
+        <button class="tab-btn" data-tab="codex">Codex<span class="tab-count" id="cntCodex"></span></button>
+        <button class="tab-btn" data-tab="antigravity">Agy<span class="tab-count" id="cntAgy"></span></button>
+        <button class="tab-btn" data-tab="shell">终端<span class="tab-count" id="cntShell"></span></button>
+      </div>
 
-    <footer>
-      <div class="engine-bar">
-        <div class="engine-pills" id="enginePills">
-          <button class="engine-pill active" data-engine="shell">Shell</button>
-          <button class="engine-pill" data-engine="codex">Codex</button>
-          <button class="engine-pill" data-engine="antigravity">Antigravity</button>
+      <div class="search-wrap">
+        <input id="searchInput" type="search" placeholder="搜索对话或项目..." autocomplete="off" />
+      </div>
+
+      <div id="convList">
+        <div class="list-empty">正在加载本机对话...</div>
+      </div>
+
+      <div class="sb-foot">
+        <span class="sb-user" id="sidebarUser"></span>
+        <div class="sb-foot-btns">
+          <button class="btn-subtle" id="notifyBtn" title="开启桌面/手机完成通知">通知</button>
+          <button class="btn-subtle" id="logoutBtn" style="color:#fca5a5">退出</button>
         </div>
-        <span class="engine-lock" id="engineLockBadge" style="display:none"></span>
-        <button class="steer-btn" id="steerBtn" style="display:none">追加指令</button>
       </div>
-      <div class="chips" id="quickChips">
-        <button class="chip" data-cmd="pwd && ls -la">ls -la</button>
-        <button class="chip" data-cmd="git status -sb">git status</button>
-        <button class="chip" data-cmd="uptime">uptime</button>
-        <button class="chip" data-cmd="whoami && hostname">whoami</button>
-      </div>
-      <div class="composer-row">
-        <textarea id="prompt" rows="1" placeholder="发送 Shell / Agent 指令..."></textarea>
-        <button id="sendBtn">发送</button>
-      </div>
-    </footer>
+    </aside>
+
+    <section id="main">
+      <header>
+        <button class="icon-btn" id="menuBtn" aria-label="打开对话列表">☰</button>
+        <div class="head-info">
+          <div class="head-title" id="headerTitle">选择一个对话</div>
+          <span class="pill-tag" id="headerSource" style="display:none"></span>
+          <span class="pill-tag" id="headerProject" style="display:none"></span>
+        </div>
+        <div class="head-actions">
+          <button class="icon-btn" id="reloadHistBtn" title="刷新对话内容" style="display:none">↻</button>
+          <button class="stop-btn" id="stopBtn">停止</button>
+        </div>
+      </header>
+
+      <main id="feed">
+        <div class="feed-inner" id="feedInner">
+          <div class="welcome-empty">
+            <h2>选择左侧对话即可继续</h2>
+          </div>
+        </div>
+      </main>
+
+      <footer>
+        <div class="composer-wrap">
+          <div class="mode-bar" id="modeBar">
+            <button class="mode-pill active" data-engine="codex">Codex</button>
+            <button class="mode-pill" data-engine="antigravity">Antigravity</button>
+            <button class="mode-pill" data-engine="shell">Shell</button>
+          </div>
+          <div class="composer-box">
+            <textarea id="prompt" rows="1" placeholder="输入消息继续对话..."></textarea>
+            <button class="steer-btn" id="steerBtn">追加</button>
+            <button id="sendBtn">发送</button>
+          </div>
+        </div>
+      </footer>
+    </section>
   </div>
 
   <script>
-    const STORAGE_KEY = 'relaygate_console_v1';
+    const STORAGE_KEY = 'relaygate_console_v2';
+    const LEGACY_STORAGE_KEY = 'relaygate_console_v1';
     const DRAFTS_STORAGE_KEY = 'relaygate_pending_drafts_v1';
     const NOTIFIED_STORAGE_KEY = 'relaygate_notified_turns_v1';
     const isHttpOrigin = location.protocol === 'http:' || location.protocol === 'https:';
@@ -825,21 +997,27 @@
       wsUrl: defaultWsUrl,
       devices: [],
       sessions: [],
+      discovered: [],
       deviceId: '',
       sessionId: '',
       subscribedSessionId: '',
+      activeTab: 'all',
+      searchQuery: '',
+      discovering: false,
+      autoDiscoveredOnce: false,
+      pendingBindNativeKey: '',
       lastSeq: 0,
       coldFallbackRetries: 0,
-      engine: 'shell',
+      engine: 'codex',
       activeRunId: '',
       activeRunEngine: '',
+      activeRunCount: 0,
       seenIds: new Set(),
       runs: new Map(),
       commands: new Map(),
       approvals: new Map(),
       pendingDrafts: {},
       notifiedTurnKeys: new Set(),
-      activeRunCount: 0,
       ws: null,
       pingTimer: null,
       reconnectTimer: null,
@@ -851,14 +1029,15 @@
     const authScreen = $('authScreen');
     const authForm = $('authForm');
     const authErr = $('authErr');
-    const drawer = $('drawer');
+    const sidebar = $('sidebar');
     const backdrop = $('drawerBackdrop');
     const feed = $('feed');
+    const feedInner = $('feedInner');
     const promptEl = $('prompt');
 
     function loadSaved() {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
         if (raw) {
           const saved = JSON.parse(raw);
           if (saved.userId) state.userId = saved.userId;
@@ -866,6 +1045,7 @@
           if (saved.token) state.token = saved.token;
           if (saved.deviceId) state.deviceId = saved.deviceId;
           if (saved.sessionId) state.sessionId = saved.sessionId;
+          if (saved.activeTab) state.activeTab = saved.activeTab;
           if (!isHttpOrigin) {
             if (saved.apiBase) state.apiBase = saved.apiBase;
             if (saved.wsUrl) state.wsUrl = saved.wsUrl;
@@ -881,42 +1061,65 @@
       } catch {}
     }
 
+    function persist() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          userId: state.userId,
+          passcode: state.passcode,
+          token: state.token,
+          apiBase: state.apiBase,
+          wsUrl: state.wsUrl,
+          deviceId: state.deviceId,
+          sessionId: state.sessionId,
+          activeTab: state.activeTab,
+        }));
+      } catch {}
+    }
+
     function persistDrafts() {
       try { localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(state.pendingDrafts)); } catch {}
     }
 
     function persistNotified() {
       try {
-        const arr = Array.from(state.notifiedTurnKeys).slice(-200);
-        localStorage.setItem(NOTIFIED_STORAGE_KEY, JSON.stringify(arr));
+        localStorage.setItem(NOTIFIED_STORAGE_KEY, JSON.stringify(Array.from(state.notifiedTurnKeys).slice(-200)));
       } catch {}
+    }
+
+    function isDesktopSource(src) {
+      return src === 'codex_desktop' || src === 'antigravity_desktop';
+    }
+
+    function sourceKind(src) {
+      if (src === 'codex_desktop') return 'codex';
+      if (src === 'antigravity_desktop') return 'antigravity';
+      return 'shell';
+    }
+
+    function sourceDisplayName(src) {
+      if (src === 'codex_desktop') return 'Codex';
+      if (src === 'antigravity_desktop') return 'Antigravity';
+      return '终端';
+    }
+
+    function projectBaseName(projectRoot) {
+      if (!projectRoot) return '';
+      const parts = String(projectRoot).replace(/\/+$/, '').split('/');
+      return parts[parts.length - 1] || projectRoot;
+    }
+
+    function formatRelTime(ts) {
+      if (!ts) return '';
+      const diffSec = Math.max(0, Math.floor((Date.now() - Number(ts)) / 1000));
+      if (diffSec < 60) return '刚刚';
+      if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`;
+      if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前`;
+      const d = new Date(Number(ts));
+      return `${d.getMonth() + 1}/${d.getDate()}`;
     }
 
     function getCurrentSession() {
       return state.sessions.find((s) => s.sessionId === state.sessionId) || null;
-    }
-
-    function isDesktopSource(source) {
-      return source === 'codex_desktop' || source === 'antigravity_desktop';
-    }
-
-    function sourceBadgeLabel(source) {
-      if (source === 'codex_desktop') return { cls: 'codex_desktop', text: 'Codex 原会话' };
-      if (source === 'antigravity_desktop') return { cls: 'antigravity_desktop', text: 'Antigravity 原会话' };
-      if (source === 'codex' || source === 'antigravity' || source === 'managed') return { cls: 'managed', text: '受管' };
-      return { cls: '', text: 'Shell' };
-    }
-
-    function commandStateDisplay(cmdState) {
-      switch (String(cmdState || '').toUpperCase()) {
-        case 'RECEIVED': return { cls: 'running', text: '已收到' };
-        case 'QUEUED': return { cls: 'queued', text: '已排队' };
-        case 'RUNNING': return { cls: 'running', text: '执行中' };
-        case 'COMPLETED': return { cls: 'ok', text: '已完成' };
-        case 'FAILED': return { cls: 'fail', text: '失败' };
-        case 'UNCERTAIN': return { cls: 'warn', text: '待确认' };
-        default: return { cls: 'running', text: String(cmdState || '未知') };
-      }
     }
 
     function genClientRequestId() {
@@ -924,72 +1127,19 @@
     }
 
     function showToast(text) {
-      const banner = $('toastBanner');
       $('toastText').textContent = text;
-      banner.classList.add('show');
+      $('toastBanner').classList.add('show');
       if (state.toastTimer) clearTimeout(state.toastTimer);
-      state.toastTimer = setTimeout(() => banner.classList.remove('show'), 6500);
+      state.toastTimer = setTimeout(() => $('toastBanner').classList.remove('show'), 5500);
     }
 
-    function notifyTurnCompletedOnce(payload) {
-      const dedupKey = payload.dedupKey || `${payload.relaygateSessionId || state.sessionId}::${payload.turnId || payload.clientRequestId}`;
-      if (!dedupKey || state.notifiedTurnKeys.has(dedupKey)) return;
-      state.notifiedTurnKeys.add(dedupKey);
-      persistNotified();
-      const label = payload.status === 'failed' ? '本轮执行失败' : '本轮已完成';
-      const summary = payload.summary ? `：${String(payload.summary).slice(0, 72)}` : '';
-      showToast(`${label}${summary}`);
-      if ('Notification' in window && Notification.permission === 'granted') {
-        try {
-          new Notification(`RelayGate · ${label}`, {
-            body: payload.summary ? String(payload.summary).slice(0, 120) : (payload.relaygateSessionId || state.sessionId),
-            tag: dedupKey,
-          });
-        } catch {}
-      }
+    function openDrawer(open) {
+      sidebar.classList.toggle('open', open);
+      backdrop.classList.toggle('open', open);
     }
 
-    function syncEngineLockUI() {
-      const ses = getCurrentSession();
-      const isDesktop = Boolean(ses && isDesktopSource(ses.source));
-      const pills = $('enginePills');
-      const lockBadge = $('engineLockBadge');
-      const chips = $('quickChips');
-      if (isDesktop) {
-        const info = sourceBadgeLabel(ses.source);
-        pills.style.display = 'none';
-        lockBadge.style.display = 'inline-block';
-        lockBadge.textContent = `已锁定 · ${info.text}`;
-        chips.style.display = 'none';
-        promptEl.placeholder = `续问${info.text}...`;
-        const draft = state.pendingDrafts[ses.sessionId];
-        if (draft && !promptEl.value) {
-          promptEl.value = draft.text || '';
-        }
-      } else {
-        pills.style.display = 'flex';
-        lockBadge.style.display = 'none';
-        chips.style.display = 'flex';
-        promptEl.placeholder = state.engine === 'shell' ? '发送 Shell 命令...' : '发送指令给 Agent...';
-      }
-    }
-
-    function persist() {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        userId: state.userId,
-        passcode: state.passcode,
-        token: state.token,
-        apiBase: state.apiBase,
-        wsUrl: state.wsUrl,
-        deviceId: state.deviceId,
-        sessionId: state.sessionId,
-      }));
-    }
-
-    function setStatus(mode, text) {
-      const dot = $('statusDot');
-      dot.className = 'dot' + (mode ? ' ' + mode : '');
-      $('statusText').textContent = text;
+    function setStatus(mode) {
+      $('statusDot').className = 'dot' + (mode ? ' ' + mode : '');
     }
 
     function updateStopButton() {
@@ -998,17 +1148,19 @@
       $('steerBtn').style.display = canSteer ? 'inline-block' : 'none';
     }
 
-    function openDrawer(open) {
-      drawer.classList.toggle('open', open);
-      backdrop.classList.toggle('open', open);
-    }
-
-    function scrollBottom() {
-      feed.scrollTop = feed.scrollHeight;
+    function scrollBottom(instant = false) {
+      if (instant) {
+        const prev = feed.style.scrollBehavior;
+        feed.style.scrollBehavior = 'auto';
+        feed.scrollTop = feed.scrollHeight;
+        feed.style.scrollBehavior = prev;
+      } else {
+        feed.scrollTop = feed.scrollHeight;
+      }
     }
 
     function clearFeed() {
-      feed.innerHTML = '';
+      feedInner.innerHTML = '';
       state.seenIds.clear();
       state.runs.clear();
       state.commands.clear();
@@ -1019,233 +1171,257 @@
       updateStopButton();
     }
 
-    function ensureNonEmpty() {
-      const empty = $('emptyState');
-      if (empty) empty.remove();
+    function removeWelcome() {
+      const w = feedInner.querySelector('.welcome-empty');
+      if (w) w.remove();
+    }
+
+    /* Safe lightweight Markdown renderer (always escapes raw HTML first) */
+    function escapeHtml(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function renderInlineMd(escaped) {
+      let s = escaped;
+      s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+      s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+      s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<code>$1</code>');
+      return s;
+    }
+
+    function renderMarkdown(rawText) {
+      const text = String(rawText ?? '');
+      const codeBlocks = [];
+      let work = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+        const idx = codeBlocks.length;
+        codeBlocks.push({ lang: lang || 'code', code: code.replace(/\n$/, '') });
+        return `\u0000CODEBLOCK_${idx}\u0000`;
+      });
+
+      const lines = work.split('\n');
+      const html = [];
+      let i = 0;
+      while (i < lines.length) {
+        const line = lines[i];
+        const cbMatch = line.trim().match(/^\u0000CODEBLOCK_(\d+)\u0000$/);
+        if (cbMatch) {
+          const cb = codeBlocks[Number(cbMatch[1])];
+          html.push(
+            `<pre><div class="code-head"><span>${escapeHtml(cb.lang)}</span><button type="button" class="code-copy" data-copy-idx="${cbMatch[1]}">复制</button></div><code>${escapeHtml(cb.code)}</code></pre>`
+          );
+          i++;
+          continue;
+        }
+        if (/^\s*---+\s*$/.test(line)) {
+          html.push('<hr />');
+          i++;
+          continue;
+        }
+        const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+        if (hMatch) {
+          const lvl = hMatch[1].length;
+          html.push(`<h${lvl}>${renderInlineMd(escapeHtml(hMatch[2]))}</h${lvl}>`);
+          i++;
+          continue;
+        }
+        if (line.startsWith('>')) {
+          const qLines = [];
+          while (i < lines.length && lines[i].startsWith('>')) {
+            qLines.push(renderInlineMd(escapeHtml(lines[i].replace(/^>\s?/, ''))));
+            i++;
+          }
+          html.push(`<blockquote>${qLines.join('<br />')}</blockquote>`);
+          continue;
+        }
+        // Markdown table
+        if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+          const parseRow = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => renderInlineMd(escapeHtml(c.trim())));
+          const headers = parseRow(line);
+          i += 2;
+          const rows = [];
+          while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
+            rows.push(parseRow(lines[i]));
+            i++;
+          }
+          html.push(
+            `<table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead>`
+            + `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+          );
+          continue;
+        }
+        if (/^\s*[-*]\s+/.test(line)) {
+          const items = [];
+          while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+            items.push(`<li>${renderInlineMd(escapeHtml(lines[i].replace(/^\s*[-*]\s+/, '')))}</li>`);
+            i++;
+          }
+          html.push(`<ul>${items.join('')}</ul>`);
+          continue;
+        }
+        if (/^\s*\d+\.\s+/.test(line)) {
+          const items = [];
+          while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+            items.push(`<li>${renderInlineMd(escapeHtml(lines[i].replace(/^\s*\d+\.\s+/, '')))}</li>`);
+            i++;
+          }
+          html.push(`<ol>${items.join('')}</ol>`);
+          continue;
+        }
+        if (!line.trim()) {
+          i++;
+          continue;
+        }
+        const para = [];
+        while (
+          i < lines.length && lines[i].trim() !== ''
+          && !/^(#{1,4})\s+/.test(lines[i])
+          && !/^\s*[-*]\s+/.test(lines[i])
+          && !/^\s*\d+\.\s+/.test(lines[i])
+          && !/^\s*---+\s*$/.test(lines[i])
+          && !lines[i].startsWith('>')
+          && !/^\u0000CODEBLOCK_\d+\u0000$/.test(lines[i].trim())
+        ) {
+          para.push(renderInlineMd(escapeHtml(lines[i])));
+          i++;
+        }
+        html.push(`<p>${para.join('<br />')}</p>`);
+      }
+
+      const container = document.createElement('div');
+      container.className = 'md';
+      container.innerHTML = html.join('');
+      container.querySelectorAll('.code-copy').forEach((btn) => {
+        const idx = Number(btn.dataset.copyIdx);
+        btn.onclick = () => {
+          navigator.clipboard?.writeText(codeBlocks[idx]?.code || '');
+          btn.textContent = '已复制';
+          setTimeout(() => { btn.textContent = '复制'; }, 1200);
+        };
+      });
+      return container;
     }
 
     function appendSys(text) {
-      ensureNonEmpty();
+      removeWelcome();
       const el = document.createElement('div');
       el.className = 'sys-pill';
       el.textContent = text;
-      feed.appendChild(el);
+      feedInner.appendChild(el);
       scrollBottom();
     }
 
     function appendUserBubble(text) {
-      ensureNonEmpty();
-      const el = document.createElement('div');
-      el.className = 'bubble-me';
-      el.textContent = text;
-      feed.appendChild(el);
+      removeWelcome();
+      const row = document.createElement('div');
+      row.className = 'msg-row user';
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble-user';
+      bubble.textContent = text;
+      row.appendChild(bubble);
+      feedInner.appendChild(row);
       scrollBottom();
     }
 
-    function getOrCreateRunCard(runId, command = '') {
-      ensureNonEmpty();
-      if (state.runs.has(runId)) {
-        const entry = state.runs.get(runId);
-        if (command && !entry.cmdEl.textContent) entry.cmdEl.textContent = command;
-        return entry;
+    function appendAssistantMessage(text, toolCategories = []) {
+      removeWelcome();
+      const row = document.createElement('div');
+      row.className = 'msg-row assistant';
+      const wrap = document.createElement('div');
+      wrap.className = 'bubble-assistant';
+      if (Array.isArray(toolCategories) && toolCategories.length) {
+        const tBar = document.createElement('div');
+        tBar.className = 'assistant-tools';
+        for (const cat of toolCategories) {
+          const chip = document.createElement('span');
+          chip.className = 'tool-chip';
+          chip.textContent = cat;
+          tBar.appendChild(chip);
+        }
+        wrap.appendChild(tBar);
       }
-      const card = document.createElement('div');
-      card.className = 'run-card';
-
-      const head = document.createElement('div');
-      head.className = 'run-head';
-      const cmdEl = document.createElement('span');
-      cmdEl.className = 'run-cmd';
-      cmdEl.textContent = command || runId;
-
-      const actions = document.createElement('div');
-      actions.className = 'run-actions';
-      const badge = document.createElement('span');
-      badge.className = 'badge running';
-      badge.textContent = '运行中';
-      const copyBtn = document.createElement('button');
-      copyBtn.className = 'copy-btn';
-      copyBtn.textContent = '复制';
-
-      actions.append(badge, copyBtn);
-      head.append(cmdEl, actions);
-
-      const toolRow = document.createElement('div');
-      toolRow.className = 'tool-row';
-      const ttftEl = document.createElement('div');
-      ttftEl.className = 'ttft-tag';
-      ttftEl.style.display = 'none';
-      const pre = document.createElement('pre');
-      pre.className = 'run-out';
-      copyBtn.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(pre.textContent || '');
-          copyBtn.textContent = '已复制';
-          setTimeout(() => (copyBtn.textContent = '复制'), 1200);
-        } catch {}
-      };
-
-      card.append(head, toolRow, ttftEl, pre);
-      feed.appendChild(card);
-
-      const entry = { card, cmdEl, badge, toolRow, ttftEl, pre, tools: new Map(), finished: false, lines: 0, engine: 'shell', ttftShown: false };
-      state.runs.set(runId, entry);
-      state.activeRunCount++;
-      state.activeRunId = runId;
-      updateStopButton();
-      scrollBottom();
-      return entry;
+      wrap.appendChild(renderMarkdown(text));
+      row.appendChild(wrap);
+      feedInner.appendChild(row);
     }
 
-    function finishRunCard(entry, ok, label) {
-      if (!entry.finished) {
-        entry.finished = true;
-        state.activeRunCount = Math.max(0, state.activeRunCount - 1);
-        updateStopButton();
+    function commandStateDisplay(cmdState) {
+      switch (String(cmdState || '').toUpperCase()) {
+        case 'RECEIVED': return { cls: 'running', text: '已发送' };
+        case 'QUEUED': return { cls: 'queued', text: '已入队等待' };
+        case 'RUNNING': return { cls: 'running', text: '思考执行中' };
+        case 'COMPLETED': return { cls: 'ok', text: '已完成' };
+        case 'FAILED': return { cls: 'fail', text: '失败' };
+        case 'UNCERTAIN': return { cls: 'warn', text: '状态待确认' };
+        default: return { cls: 'running', text: String(cmdState || '处理中') };
       }
-      entry.badge.className = 'badge ' + (ok ? 'ok' : 'fail');
-      entry.badge.textContent = label;
-    }
-
-    function renderApprovalCard(payload) {
-      ensureNonEmpty();
-      const approvalId = payload.approvalId;
-      if (!approvalId || state.approvals.has(approvalId)) return;
-      const card = document.createElement('div');
-      card.className = 'approval-card';
-      const head = document.createElement('div');
-      head.className = 'approval-head';
-      const title = document.createElement('span');
-      title.textContent = `需要审批 · ${payload.kind || 'permission'}`;
-      const statusEl = document.createElement('span');
-      statusEl.className = 'badge running';
-      statusEl.textContent = '待处理';
-      head.append(title, statusEl);
-
-      const meta = document.createElement('div');
-      meta.className = 'approval-meta';
-      const expStr = payload.expiresAtMs ? new Date(payload.expiresAtMs).toLocaleTimeString('zh-CN') : '--';
-      meta.textContent = `run=${payload.runId || '--'} · id=${approvalId} · 截止 ${expStr}${payload.reason ? ' · ' + payload.reason : ''}`;
-
-      const actions = document.createElement('div');
-      actions.className = 'approval-actions';
-      const options = Array.isArray(payload.options) && payload.options.length ? payload.options : ['accept', 'decline'];
-      const buttons = [];
-      for (const opt of options) {
-        const b = document.createElement('button');
-        b.className = opt === 'accept' ? 'btn-accept' : (opt === 'decline' ? 'btn-decline' : 'btn-cancel');
-        b.textContent = opt === 'accept' ? '允许' : (opt === 'decline' ? '拒绝' : '取消');
-        b.onclick = () => sendApprovalDecision(payload.runId, approvalId, opt);
-        actions.appendChild(b);
-        buttons.push(b);
-      }
-      card.append(head, meta, actions);
-      feed.appendChild(card);
-      state.approvals.set(approvalId, { card, statusEl, buttons });
-      scrollBottom();
-    }
-
-    function updateApprovalCard(approvalId, ok, label) {
-      const entry = state.approvals.get(approvalId);
-      if (!entry) return;
-      entry.buttons.forEach((b) => (b.disabled = true));
-      entry.statusEl.className = 'badge ' + (ok ? 'ok' : 'fail');
-      entry.statusEl.textContent = label;
-    }
-
-    function sendApprovalDecision(runId, approvalId, decision) {
-      if (!state.ws || state.ws.readyState !== 1) {
-        appendSys('离线状态无法提交审批');
-        return;
-      }
-      const entry = state.approvals.get(approvalId);
-      if (entry) entry.buttons.forEach((b) => (b.disabled = true));
-      state.ws.send(JSON.stringify({
-        frameType: 'data',
-        id: 'apr-resp-' + approvalId + '-' + Date.now(),
-        channel: `daemon:${state.deviceId}`,
-        ackRequired: true,
-        payload: {
-          type: 'approval_response',
-          sessionChannel: `session:${state.sessionId}`,
-          runId,
-          approvalId,
-          decision,
-        },
-      }));
     }
 
     function renderCommandStatusCard(payload) {
-      ensureNonEmpty();
-      const reqId = payload.clientRequestId;
-      if (!reqId) return;
-      const disp = commandStateDisplay(payload.state);
+      removeWelcome();
+      const reqId = payload.clientRequestId || 'cmd';
+      const upperState = String(payload.state || '').toUpperCase();
       let entry = state.commands.get(reqId);
       if (!entry) {
         const card = document.createElement('div');
         card.className = 'run-card';
         const head = document.createElement('div');
         head.className = 'run-head';
-        const cmdEl = document.createElement('span');
-        cmdEl.className = 'run-cmd';
-        cmdEl.textContent = reqId;
-        const actions = document.createElement('div');
-        actions.className = 'run-actions';
+        const left = document.createElement('div');
+        left.className = 'run-head-left';
+        const title = document.createElement('span');
+        title.textContent = sourceDisplayName(payload.source);
         const badge = document.createElement('span');
-        badge.className = 'badge ' + disp.cls;
-        badge.textContent = disp.text;
-        const recBtn = document.createElement('button');
-        recBtn.className = 'reconcile-btn';
-        recBtn.textContent = '对账';
-        recBtn.onclick = () => sendReconcile(reqId);
-        actions.append(badge, recBtn);
-        head.append(cmdEl, actions);
-        const toolRow = document.createElement('div');
-        toolRow.className = 'tool-row';
-        const pre = document.createElement('pre');
-        pre.className = 'run-out';
-        card.append(head, toolRow, pre);
-        feed.appendChild(card);
-        entry = { card, cmdEl, badge, recBtn, toolRow, pre, terminal: false };
+        badge.className = 'status-pill running';
+        left.append(title, badge);
+        const reconcileBtn = document.createElement('button');
+        reconcileBtn.className = 'btn-subtle';
+        reconcileBtn.textContent = '刷新状态';
+        reconcileBtn.onclick = () => sendReconcile(reqId);
+        head.append(left, reconcileBtn);
+
+        const body = document.createElement('div');
+        body.className = 'run-body';
+        body.style.display = 'none';
+
+        card.append(head, body);
+        feedInner.appendChild(card);
+        entry = { card, badge, body, reconcileBtn, terminal: false };
         state.commands.set(reqId, entry);
       }
-      const upperState = String(payload.state || '').toUpperCase();
-      const incomingTerminal = upperState === 'COMPLETED' || upperState === 'FAILED';
-      // Guard against out-of-order non-terminal frames regressing an already terminal command card.
-      if (entry.terminal && !incomingTerminal) {
+
+      if (entry.terminal && !['COMPLETED', 'FAILED'].includes(upperState)) {
         return;
       }
-      if (incomingTerminal) {
+      const disp = commandStateDisplay(upperState);
+      entry.badge.className = 'status-pill ' + disp.cls;
+      entry.badge.textContent = disp.text;
+      if (upperState === 'COMPLETED' || upperState === 'FAILED') {
         entry.terminal = true;
       }
-      entry.badge.className = 'badge ' + disp.cls;
-      entry.badge.textContent = disp.text + (payload.duplicate ? '(已防重)' : '');
-      const needsReconcile = !entry.terminal && ['RECEIVED', 'QUEUED', 'RUNNING', 'UNCERTAIN'].includes(upperState);
-      entry.recBtn.style.display = needsReconcile ? 'inline-block' : 'none';
-      const metaParts = [reqId];
-      if (payload.nativeReceiptId) metaParts.push(`回执=${String(payload.nativeReceiptId).slice(0, 12)}`);
-      if (payload.nativeTurnId) metaParts.push(`回合=${String(payload.nativeTurnId).slice(0, 12)}`);
-      entry.cmdEl.textContent = metaParts.join(' · ');
-
-      entry.toolRow.innerHTML = '';
-      if (Array.isArray(payload.toolCategories)) {
-        for (const cat of payload.toolCategories) {
-          const chip = document.createElement('span');
-          chip.className = 'tool-chip done';
-          chip.textContent = cat;
-          entry.toolRow.appendChild(chip);
-        }
-      }
+      entry.reconcileBtn.style.display = ['QUEUED', 'RUNNING', 'UNCERTAIN'].includes(upperState) ? 'inline-block' : 'none';
 
       if (payload.assistantText) {
-        entry.pre.textContent = payload.assistantText;
-      } else if (payload.errorCode || payload.errorMessage) {
-        entry.pre.textContent = `[${payload.errorCode || 'error'}] ${payload.errorMessage || ''}`;
-      } else if (!entry.pre.textContent) {
-        entry.pre.textContent = disp.text + '...';
+        entry.body.innerHTML = '';
+        entry.body.appendChild(renderMarkdown(payload.assistantText));
+        entry.body.style.display = 'block';
+      } else if (payload.errorMessage) {
+        const friendly = payload.errorCode === 'sidecar_unavailable'
+          ? '当前未启用 Antigravity 本地桥接（Sidecar），你的输入已保留在输入框中。'
+          : payload.errorMessage;
+        entry.body.innerHTML = '';
+        const errP = document.createElement('div');
+        errP.style.color = '#fca5a5';
+        errP.style.fontSize = '13.5px';
+        errP.textContent = friendly;
+        entry.body.appendChild(errP);
+        entry.body.style.display = 'block';
       }
 
-      // Clear persisted draft once native session has confirmed receipt (QUEUED/RUNNING/COMPLETED)
       const sesDraft = state.pendingDrafts[state.sessionId];
       if (sesDraft && sesDraft.clientRequestId === reqId && ['QUEUED', 'RUNNING', 'COMPLETED'].includes(upperState)) {
         if (promptEl.value.trim() === sesDraft.text) {
@@ -1258,134 +1434,446 @@
       scrollBottom();
     }
 
+    function getOrCreateRunCard(runId, command = '') {
+      removeWelcome();
+      if (state.runs.has(runId)) {
+        const e = state.runs.get(runId);
+        if (command && !e.titleEl.textContent) e.titleEl.textContent = command;
+        return e;
+      }
+      const card = document.createElement('div');
+      card.className = 'run-card';
+      const head = document.createElement('div');
+      head.className = 'run-head';
+      const left = document.createElement('div');
+      left.className = 'run-head-left';
+      const titleEl = document.createElement('span');
+      titleEl.className = 'run-head-title';
+      titleEl.textContent = command || '执行中';
+      const badge = document.createElement('span');
+      badge.className = 'status-pill running';
+      badge.textContent = '运行中';
+      left.append(titleEl, badge);
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'btn-subtle';
+      copyBtn.textContent = '复制';
+      head.append(left, copyBtn);
+
+      const toolsWrap = document.createElement('div');
+      toolsWrap.className = 'assistant-tools';
+      toolsWrap.style.padding = '8px 12px 0';
+      toolsWrap.style.display = 'none';
+
+      const body = document.createElement('div');
+      body.className = 'run-body';
+      const pre = document.createElement('pre');
+      pre.className = 'run-pre';
+      body.appendChild(pre);
+
+      copyBtn.onclick = () => {
+        navigator.clipboard?.writeText(pre.textContent || '');
+        copyBtn.textContent = '已复制';
+        setTimeout(() => { copyBtn.textContent = '复制'; }, 1200);
+      };
+
+      card.append(head, toolsWrap, body);
+      feedInner.appendChild(card);
+
+      const entry = {
+        card, titleEl, badge, toolsWrap, body, pre,
+        tools: new Map(), lines: 0, rawText: '', done: false, engine: state.engine,
+      };
+      state.runs.set(runId, entry);
+      state.activeRunId = runId;
+      state.activeRunCount++;
+      updateStopButton();
+      scrollBottom();
+      return entry;
+    }
+
+    function finishRunCard(entry, ok, label) {
+      if (!entry.done) {
+        entry.done = true;
+        state.activeRunCount = Math.max(0, state.activeRunCount - 1);
+        updateStopButton();
+      }
+      entry.badge.className = 'status-pill ' + (ok ? 'ok' : 'fail');
+      entry.badge.textContent = label;
+      if (entry.engine !== 'shell' && entry.rawText) {
+        entry.body.innerHTML = '';
+        entry.body.appendChild(renderMarkdown(entry.rawText));
+      }
+      scrollBottom();
+    }
+
+    function renderApprovalCard(payload) {
+      removeWelcome();
+      if (state.approvals.has(payload.approvalId)) return;
+      const card = document.createElement('div');
+      card.className = 'approval-card';
+      const title = document.createElement('div');
+      title.style.fontWeight = '600';
+      title.textContent = `需要确认：${payload.kind || '工具权限'}`;
+      const reason = document.createElement('div');
+      reason.style.fontSize = '13px';
+      reason.style.color = 'var(--text-soft)';
+      reason.textContent = payload.reason || '本机 Agent 请求执行敏感操作';
+      const actions = document.createElement('div');
+      actions.className = 'approval-actions';
+      const acceptBtn = document.createElement('button');
+      acceptBtn.className = 'btn-approve';
+      acceptBtn.textContent = '允许';
+      const declineBtn = document.createElement('button');
+      declineBtn.className = 'btn-decline';
+      declineBtn.textContent = '拒绝';
+      const submit = (decision) => {
+        acceptBtn.disabled = true;
+        declineBtn.disabled = true;
+        state.ws?.send(JSON.stringify({
+          frameType: 'data',
+          id: 'apr-' + payload.approvalId + '-' + decision,
+          channel: `daemon:${state.deviceId}`,
+          ackRequired: true,
+          payload: {
+            type: 'approval_response',
+            sessionChannel: `session:${state.sessionId}`,
+            runId: payload.runId,
+            approvalId: payload.approvalId,
+            decision,
+          },
+        }));
+      };
+      acceptBtn.onclick = () => submit('accept');
+      declineBtn.onclick = () => submit('decline');
+      actions.append(acceptBtn, declineBtn);
+      card.append(title, reason, actions);
+      feedInner.appendChild(card);
+      state.approvals.set(payload.approvalId, { card, acceptBtn, declineBtn, actions });
+      scrollBottom();
+    }
+
     function renderDesktopHistory(payload) {
-      if (!Array.isArray(payload.turns) || !payload.turns.length) return;
-      ensureNonEmpty();
-      const existingHist = feed.querySelector('[data-desktop-history="1"]');
+      const turns = Array.isArray(payload.turns) ? payload.turns : [];
+      const existingHist = feedInner.querySelector('[data-desktop-history="1"]');
       if (existingHist) existingHist.remove();
+      removeWelcome();
+
       const wrap = document.createElement('div');
       wrap.dataset.desktopHistory = '1';
       wrap.style.display = 'flex';
       wrap.style.flexDirection = 'column';
-      wrap.style.gap = '8px';
-      const header = document.createElement('div');
-      header.className = 'sys-pill';
-      const info = sourceBadgeLabel(payload.source);
-      header.textContent = `${info.text} 历史 (${payload.turns.length} 轮 · 已脱敏)`;
-      wrap.appendChild(header);
-      for (const turn of payload.turns) {
-        const card = document.createElement('div');
-        card.className = 'history-turn';
-        const roleRow = document.createElement('div');
-        roleRow.style.display = 'flex';
-        roleRow.style.justifyContent = 'space-between';
-        roleRow.style.alignItems = 'center';
-        const title = document.createElement('span');
-        title.className = 'history-role';
-        title.textContent = `${turn.turnId || 'turn'} · ${turn.status || ''}`;
-        roleRow.appendChild(title);
-        card.appendChild(roleRow);
-        if (Array.isArray(turn.toolCategories) && turn.toolCategories.length) {
-          const tRow = document.createElement('div');
-          tRow.className = 'tool-row';
-          tRow.style.padding = '2px 0';
-          tRow.style.borderBottom = 'none';
-          tRow.style.background = 'transparent';
-          for (const cat of turn.toolCategories) {
-            const chip = document.createElement('span');
-            chip.className = 'tool-chip done';
-            chip.textContent = cat;
-            tRow.appendChild(chip);
-          }
-          card.appendChild(tRow);
-        }
-        for (const msg of (turn.messages || [])) {
-          const mEl = document.createElement('div');
-          mEl.className = 'history-text';
-          mEl.style.color = msg.role === 'user' ? 'var(--accent)' : (msg.role === 'system' ? '#fcd34d' : 'var(--text)');
-          mEl.textContent = `${msg.role === 'user' ? '你' : (msg.role === 'system' ? '外部消息' : '助手')}: ${msg.text || ''}`;
-          card.appendChild(mEl);
-        }
-        wrap.appendChild(card);
-      }
-      feed.prepend(wrap);
-    }
+      wrap.style.gap = '16px';
 
-    function renderDiscoveredSessions(payload) {
-      const listEl = $('discoverList');
-      listEl.innerHTML = '';
-      const items = Array.isArray(payload.sessions) ? payload.sessions : [];
-      if (Array.isArray(payload.errors) && payload.errors.length) {
-        for (const err of payload.errors) {
-          const errEl = document.createElement('div');
-          errEl.className = 'auth-err show';
-          errEl.textContent = `${err.source}: ${err.code} (${err.message})`;
-          listEl.appendChild(errEl);
-        }
-      }
-      if (!items.length) {
+      if (!turns.length) {
         const empty = document.createElement('div');
-        empty.className = 'empty-state';
-        empty.style.padding = '16px';
-        empty.textContent = '授权项目下未发现原生桌面会话';
-        listEl.appendChild(empty);
-        return;
-      }
-      for (const s of items) {
-        const row = document.createElement('div');
-        row.className = 'discover-item';
-        const meta = document.createElement('div');
-        meta.className = 'discover-meta';
-        const titleLine = document.createElement('div');
-        titleLine.className = 'item-title';
-        titleLine.textContent = s.displayTitle || s.nativeSessionId;
-        const badge = document.createElement('span');
-        const info = sourceBadgeLabel(s.source);
-        badge.className = 'src-badge ' + info.cls;
-        badge.textContent = info.text;
-        titleLine.appendChild(badge);
-        const sub = document.createElement('div');
-        sub.className = 'item-sub';
-        const projBase = String(s.projectRoot || '').split('/').pop() || s.projectRoot;
-        sub.textContent = `${projBase} · ${String(s.nativeSessionId || '').slice(0, 14)}`;
-        meta.append(titleLine, sub);
-
-        const btn = document.createElement('button');
-        btn.className = s.alreadyBound ? 'btn-ghost' : 'btn-primary';
-        btn.style.width = 'auto';
-        btn.style.padding = '7px 12px';
-        btn.style.fontSize = '12.5px';
-        btn.textContent = s.alreadyBound ? '进入' : '绑定';
-        btn.onclick = async () => {
-          if (s.alreadyBound && s.relaygateSessionId) {
-            $('discoverModal').classList.remove('open');
-            await refreshSessionsAndSelect(s.relaygateSessionId);
-          } else {
-            sendBindDesktop(s);
+        empty.className = 'welcome-empty';
+        empty.innerHTML = '<h2>暂无历史消息</h2>';
+        wrap.appendChild(empty);
+      } else {
+        for (const turn of turns) {
+          const msgs = Array.isArray(turn.messages) ? turn.messages : [];
+          const tools = Array.isArray(turn.toolCategories) ? turn.toolCategories : [];
+          let toolsAttached = false;
+          for (const msg of msgs) {
+            if (!msg.text) continue;
+            if (msg.role === 'user' || msg.role === 'system') {
+              const row = document.createElement('div');
+              row.className = 'msg-row user';
+              const b = document.createElement('div');
+              b.className = 'bubble-user';
+              b.textContent = msg.text;
+              row.appendChild(b);
+              wrap.appendChild(row);
+            } else {
+              const row = document.createElement('div');
+              row.className = 'msg-row assistant';
+              const b = document.createElement('div');
+              b.className = 'bubble-assistant';
+              if (!toolsAttached && tools.length) {
+                toolsAttached = true;
+                const tBar = document.createElement('div');
+                tBar.className = 'assistant-tools';
+                for (const cat of tools) {
+                  const chip = document.createElement('span');
+                  chip.className = 'tool-chip';
+                  chip.textContent = cat;
+                  tBar.appendChild(chip);
+                }
+                b.appendChild(tBar);
+              }
+              b.appendChild(renderMarkdown(msg.text));
+              row.appendChild(b);
+              wrap.appendChild(row);
+            }
           }
-        };
-        row.append(meta, btn);
-        listEl.appendChild(row);
+        }
+      }
+      feedInner.prepend(wrap);
+      scrollBottom(true);
+    }
+
+    function notifyTurnCompletedOnce(payload) {
+      const dedupKey = payload.dedupKey || `${payload.relaygateSessionId || state.sessionId}::${payload.turnId || payload.clientRequestId}`;
+      if (!dedupKey || state.notifiedTurnKeys.has(dedupKey)) return;
+      state.notifiedTurnKeys.add(dedupKey);
+      persistNotified();
+      const label = payload.status === 'failed' ? '本轮执行失败' : '对话已完成';
+      const summary = payload.summary ? `：${String(payload.summary).slice(0, 64)}` : '';
+      showToast(`${label}${summary}`);
+      if ('Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification(`RelayGate · ${label}`, {
+            body: payload.summary ? String(payload.summary).slice(0, 120) : '',
+            tag: dedupKey,
+          });
+        } catch {}
       }
     }
 
-    async function refreshSessionsAndSelect(targetSessionId) {
-      state.sessions = await apiFetch('/api/v1/sessions');
-      renderDrawer();
-      if (targetSessionId) {
-        await selectSession(targetSessionId, false);
+    /* Unified Conversation List (merges native discovered + saved Control sessions seamlessly) */
+    function buildUnifiedConversations() {
+      const items = [];
+      const seenSessionIds = new Set();
+      const seenNativeKeys = new Set();
+
+      // Index saved sessions by native key so we enrich with projectRoot & updatedAt
+      const savedByNative = new Map();
+      for (const s of state.sessions) {
+        if (s.source && s.nativeId) {
+          savedByNative.set(`${s.source}::${s.nativeId}`, s);
+        }
+      }
+
+      for (const d of state.discovered) {
+        const nKey = `${d.source}::${d.nativeSessionId}`;
+        if (seenNativeKeys.has(nKey)) continue;
+        seenNativeKeys.add(nKey);
+        const saved = savedByNative.get(nKey);
+        const sessionId = (d.alreadyBound && d.relaygateSessionId)
+          ? d.relaygateSessionId
+          : (saved ? saved.sessionId : null);
+        if (sessionId) seenSessionIds.add(sessionId);
+        items.push({
+          key: sessionId || nKey,
+          sessionId,
+          nativeSessionId: d.nativeSessionId,
+          source: d.source,
+          kind: sourceKind(d.source),
+          title: d.displayTitle || (saved && saved.title) || d.nativeSessionId,
+          projectRoot: d.projectRoot || '',
+          projectName: projectBaseName(d.projectRoot),
+          updatedAt: Number(d.updatedAtMs || (saved && saved.createdAt) || 0),
+          bound: Boolean(sessionId),
+          rawDiscovered: d,
+        });
+      }
+
+      for (const s of state.sessions) {
+        if (seenSessionIds.has(s.sessionId)) continue;
+        const nKey = s.source && s.nativeId ? `${s.source}::${s.nativeId}` : null;
+        if (nKey && seenNativeKeys.has(nKey)) continue;
+        if (s.deviceId && state.deviceId && s.deviceId !== state.deviceId) continue;
+        seenSessionIds.add(s.sessionId);
+        items.push({
+          key: s.sessionId,
+          sessionId: s.sessionId,
+          nativeSessionId: s.nativeId || null,
+          source: s.source || 'shell',
+          kind: sourceKind(s.source),
+          title: s.title || s.sessionId,
+          projectRoot: '',
+          projectName: '',
+          updatedAt: Number(s.createdAt || 0),
+          bound: true,
+          rawDiscovered: null,
+        });
+      }
+
+      items.sort((a, b) => b.updatedAt - a.updatedAt);
+      return items;
+    }
+
+    function renderSidebar() {
+      $('sidebarUser').textContent = state.userId;
+
+      const sel = $('deviceSelect');
+      sel.innerHTML = '';
+      for (const dev of state.devices) {
+        const opt = document.createElement('option');
+        opt.value = dev.deviceId;
+        opt.textContent = dev.name || dev.deviceId;
+        if (dev.deviceId === state.deviceId) opt.selected = true;
+        sel.appendChild(opt);
+      }
+
+      const all = buildUnifiedConversations();
+      const codexCount = all.filter((x) => x.kind === 'codex').length;
+      const agyCount = all.filter((x) => x.kind === 'antigravity').length;
+      const shellCount = all.filter((x) => x.kind === 'shell').length;
+      $('cntAll').textContent = all.length ? ` ${all.length}` : '';
+      $('cntCodex').textContent = codexCount ? ` ${codexCount}` : '';
+      $('cntAgy').textContent = agyCount ? ` ${agyCount}` : '';
+      $('cntShell').textContent = shellCount ? ` ${shellCount}` : '';
+
+      document.querySelectorAll('#sourceTabs .tab-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.tab === state.activeTab);
+      });
+
+      const q = state.searchQuery.trim().toLowerCase();
+      const filtered = all.filter((item) => {
+        if (state.activeTab !== 'all' && item.kind !== state.activeTab) return false;
+        if (q) {
+          const hay = `${item.title} ${item.projectName} ${item.projectRoot}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      const listEl = $('convList');
+      listEl.innerHTML = '';
+      if (!filtered.length) {
+        const empty = document.createElement('div');
+        empty.className = 'list-empty';
+        empty.textContent = state.discovering
+          ? '正在同步本机对话...'
+          : (q ? '没有匹配的对话' : '暂无对话');
+        listEl.appendChild(empty);
+      } else {
+        for (const item of filtered) {
+          const btn = document.createElement('button');
+          btn.className = 'conv-item' + (item.sessionId && item.sessionId === state.sessionId ? ' active' : '');
+          const titleEl = document.createElement('div');
+          titleEl.className = 'conv-title';
+          titleEl.textContent = item.title;
+
+          const meta = document.createElement('div');
+          meta.className = 'conv-meta';
+          const dot = document.createElement('span');
+          dot.className = 'src-dot ' + item.kind;
+          const srcLabel = document.createElement('span');
+          srcLabel.textContent = sourceDisplayName(item.source);
+          meta.append(dot, srcLabel);
+          if (item.projectName) {
+            const sep = document.createElement('span');
+            sep.textContent = '·';
+            const proj = document.createElement('span');
+            proj.className = 'conv-proj';
+            proj.textContent = item.projectName;
+            meta.append(sep, proj);
+          }
+          const tEl = document.createElement('span');
+          tEl.className = 'conv-time';
+          tEl.textContent = formatRelTime(item.updatedAt);
+          meta.appendChild(tEl);
+
+          btn.append(titleEl, meta);
+          btn.onclick = () => openConversation(item);
+          listEl.appendChild(btn);
+        }
+      }
+
+      renderHeaderAndComposer();
+    }
+
+    function renderHeaderAndComposer() {
+      const ses = getCurrentSession();
+      const all = buildUnifiedConversations();
+      const curItem = all.find((x) => x.sessionId === state.sessionId) || null;
+      const isDesktop = Boolean(ses && isDesktopSource(ses.source));
+
+      $('headerTitle').textContent = curItem ? curItem.title : (ses ? (ses.title || ses.sessionId) : 'RelayGate');
+
+      const srcPill = $('headerSource');
+      const projPill = $('headerProject');
+      const reloadBtn = $('reloadHistBtn');
+      const modeBar = $('modeBar');
+
+      if (ses) {
+        const k = sourceKind(ses.source);
+        srcPill.className = 'pill-tag ' + k;
+        srcPill.textContent = sourceDisplayName(ses.source);
+        srcPill.style.display = 'inline-block';
+      } else {
+        srcPill.style.display = 'none';
+      }
+
+      if (curItem && curItem.projectName) {
+        projPill.textContent = curItem.projectName;
+        projPill.style.display = 'inline-block';
+      } else {
+        projPill.style.display = 'none';
+      }
+
+      if (isDesktop) {
+        reloadBtn.style.display = 'grid';
+        modeBar.classList.remove('show');
+        promptEl.placeholder = `继续向 ${sourceDisplayName(ses.source)} 发送下一条指令...`;
+        const draft = state.pendingDrafts[ses.sessionId];
+        if (draft && !promptEl.value) promptEl.value = draft.text || '';
+      } else {
+        reloadBtn.style.display = 'none';
+        modeBar.classList.add('show');
+        promptEl.placeholder = state.engine === 'shell' ? '输入 Shell 命令...' : `发送指令给 ${state.engine === 'codex' ? 'Codex' : 'Antigravity'}...`;
       }
     }
 
-    function sendDiscoverDesktop() {
-      if (!state.ws || state.ws.readyState !== 1 || !state.deviceId) {
-        $('discoverList').innerHTML = '<div class="auth-err show">请先连接网关后再发现桌面会话</div>';
+    async function openConversation(item) {
+      openDrawer(false);
+      if (item.bound && item.sessionId) {
+        // Ensure Control knows about it if daemon already had it bound locally
+        if (!state.sessions.some((s) => s.sessionId === item.sessionId)) {
+          try {
+            await apiFetch('/api/v1/sessions', {
+              method: 'POST',
+              body: JSON.stringify({
+                sessionId: item.sessionId,
+                deviceId: state.deviceId,
+                title: item.title,
+                source: item.source,
+                nativeId: item.nativeSessionId,
+              }),
+            });
+            state.sessions = await apiFetch('/api/v1/sessions');
+          } catch {}
+        }
+        await selectSession(item.sessionId, false);
         return;
       }
-      $('discoverList').innerHTML = '<div class="empty-state" style="padding:16px">正在查询授权项目会话...</div>';
+
+      // Unbound native desktop session -> seamlessly bind in background and enter immediately!
+      if (!state.ws || state.ws.readyState !== 1 || !state.deviceId) {
+        showToast('正在连接设备，请稍候...');
+        return;
+      }
+      const nKey = `${item.source}::${item.nativeSessionId}`;
+      state.pendingBindNativeKey = nKey;
+      $('headerTitle').textContent = item.title;
+      clearFeed();
+      feedInner.innerHTML = '<div class="welcome-empty"><h2>正在加载对话...</h2></div>';
       state.ws.send(JSON.stringify({
         frameType: 'data',
-        id: 'disc-' + Date.now(),
+        id: 'bind-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+        channel: `daemon:${state.deviceId}`,
+        ackRequired: true,
+        payload: {
+          type: 'bind_desktop_session',
+          replyChannel: `session:${state.sessionId}`,
+          source: item.source,
+          nativeSessionId: item.nativeSessionId,
+          projectRoot: item.projectRoot,
+          displayTitle: item.title,
+        },
+      }));
+    }
+
+    function sendDiscoverDesktop(silent = false) {
+      if (!state.ws || state.ws.readyState !== 1 || !state.deviceId || !state.sessionId) return;
+      state.discovering = true;
+      $('refreshBtn').classList.add('spinning');
+      if (!silent) renderSidebar();
+      state.ws.send(JSON.stringify({
+        frameType: 'data',
+        id: 'disc-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
         channel: `daemon:${state.deviceId}`,
         ackRequired: true,
         payload: {
@@ -1395,30 +1883,12 @@
       }));
     }
 
-    function sendBindDesktop(item) {
-      if (!state.ws || state.ws.readyState !== 1 || !state.deviceId) return;
-      state.ws.send(JSON.stringify({
-        frameType: 'data',
-        id: 'bind-' + Date.now(),
-        channel: `daemon:${state.deviceId}`,
-        ackRequired: true,
-        payload: {
-          type: 'bind_desktop_session',
-          replyChannel: `session:${state.sessionId}`,
-          source: item.source,
-          nativeSessionId: item.nativeSessionId,
-          projectRoot: item.projectRoot,
-          displayTitle: item.displayTitle,
-        },
-      }));
-    }
-
     function sendDesktopHistoryRequest() {
       const ses = getCurrentSession();
       if (!ses || !isDesktopSource(ses.source) || !state.ws || state.ws.readyState !== 1) return;
       state.ws.send(JSON.stringify({
         frameType: 'data',
-        id: 'hist-' + Date.now(),
+        id: 'hist-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
         channel: `daemon:${state.deviceId}`,
         ackRequired: true,
         payload: {
@@ -1429,10 +1899,7 @@
     }
 
     function sendReconcile(clientRequestId) {
-      if (!state.ws || state.ws.readyState !== 1 || !state.deviceId) {
-        appendSys('离线状态无法对账');
-        return;
-      }
+      if (!state.ws || state.ws.readyState !== 1 || !state.deviceId) return;
       state.ws.send(JSON.stringify({
         frameType: 'data',
         id: 'rec-' + Date.now(),
@@ -1455,15 +1922,39 @@
         const type = payload.type;
         const runId = payload.runId || 'stream';
         const engine = payload.engine || meta?.engine || 'shell';
+
         if (type === 'desktop_sessions') {
-          if (!isCold) renderDiscoveredSessions(payload);
+          if (!isCold) {
+            state.discovering = false;
+            $('refreshBtn').classList.remove('spinning');
+            state.discovered = Array.isArray(payload.sessions) ? payload.sessions : [];
+            renderSidebar();
+            // If current view is still an old Shell test session on first load, automatically jump into the latest Codex/Antigravity conversation!
+            const cur = getCurrentSession();
+            if (!state.autoDiscoveredOnce) {
+              state.autoDiscoveredOnce = true;
+              if ((!cur || !isDesktopSource(cur.source)) && state.discovered.length > 0) {
+                const boundFirst = state.discovered.find((d) => d.alreadyBound && d.relaygateSessionId);
+                if (boundFirst) {
+                  const target = buildUnifiedConversations().find((x) => x.sessionId === boundFirst.relaygateSessionId);
+                  if (target) openConversation(target);
+                }
+              }
+            }
+          }
           return;
         }
+
         if (type === 'binding_created' && payload.binding) {
           if (!isCold) {
             const b = payload.binding;
-            $('discoverModal').classList.remove('open');
-            appendSys(`已绑定 ${b.displayTitle || b.nativeSessionId}`);
+            // Update discovered cache immediately
+            for (const d of state.discovered) {
+              if (d.source === b.source && d.nativeSessionId === b.nativeSessionId) {
+                d.alreadyBound = true;
+                d.relaygateSessionId = b.relaygateSessionId;
+              }
+            }
             apiFetch('/api/v1/sessions', {
               method: 'POST',
               body: JSON.stringify({
@@ -1474,11 +1965,16 @@
                 nativeId: b.nativeSessionId,
               }),
             }).catch((err) => {
-              appendSys(`会话元数据同步到 Control 失败: ${err.message || err}`);
-            }).finally(() => refreshSessionsAndSelect(b.relaygateSessionId));
+              showToast(`会话同步失败: ${err.message || err}`);
+            }).finally(async () => {
+              state.sessions = await apiFetch('/api/v1/sessions').catch(() => state.sessions);
+              state.pendingBindNativeKey = '';
+              await selectSession(b.relaygateSessionId, false);
+            });
           }
           return;
         }
+
         if (type === 'desktop_history') {
           renderDesktopHistory(payload);
           return;
@@ -1488,16 +1984,20 @@
           return;
         }
         if (type === 'turn_completed') {
-          if (!isCold) notifyTurnCompletedOnce(payload);
+          if (!isCold) {
+            notifyTurnCompletedOnce(payload);
+            sendDesktopHistoryRequest();
+          }
           return;
         }
         if (type === 'desktop_error') {
-          appendSys(`[${payload.code || 'desktop_error'}] ${payload.message || ''}${payload.preserveDraft ? '（草稿已保留）' : ''}`);
+          const msg = payload.code === 'sidecar_unavailable'
+            ? 'Antigravity 暂未开启本地桥接（Sidecar），目前仅支持查看进度与历史，草稿已保留'
+            : (payload.message || payload.code || '操作失败');
+          showToast(msg);
           if (payload.preserveDraft && payload.clientRequestId) {
             const draft = state.pendingDrafts[state.sessionId];
-            if (draft && draft.text && !promptEl.value) {
-              promptEl.value = draft.text;
-            }
+            if (draft && draft.text && !promptEl.value) promptEl.value = draft.text;
           }
           return;
         }
@@ -1514,89 +2014,60 @@
           entry.engine = engine;
           const isLineMode = engine === 'shell';
           const text = payload.delta ?? '';
-          entry.pre.textContent += (isLineMode && entry.lines > 0 ? '\n' : '') + text;
+          entry.rawText += (isLineMode && entry.lines > 0 ? '\n' : '') + text;
+          entry.pre.textContent = entry.rawText;
           entry.lines++;
-          if (!isCold && !entry.ttftShown && meta && meta.firstDelta) {
-            entry.ttftShown = true;
-            const e2e = typeof meta.firstDeltaAtMs === 'number' ? Math.max(0, Date.now() - meta.firstDeltaAtMs) : null;
-            const parts = [];
-            if (typeof meta.engineTtftMs === 'number') parts.push(`请求→首字 ${meta.engineTtftMs}ms`);
-            if (e2e !== null) parts.push(`首字→收帧 ${e2e}ms*`);
-            if (parts.length) {
-              entry.ttftEl.textContent = parts.join(' · ') + (meta.correlationId ? ` · corr=${meta.correlationId}` : '');
-              entry.ttftEl.style.display = 'block';
-            }
-          }
-          entry.pre.scrollTop = entry.pre.scrollHeight;
           scrollBottom();
           return;
         }
         if (type === 'tool_status') {
           const entry = getOrCreateRunCard(runId);
+          entry.toolsWrap.style.display = 'flex';
           const key = payload.itemId || payload.tool || 'tool';
           let chip = entry.tools.get(key);
           if (!chip) {
             chip = document.createElement('span');
-            chip.className = 'tool-chip';
-            entry.toolRow.appendChild(chip);
+            chip.className = 'tool-chip running';
+            entry.toolsWrap.appendChild(chip);
             entry.tools.set(key, chip);
           }
           const done = ['completed', 'failed', 'cancelled'].includes(String(payload.status || '').toLowerCase());
-          chip.className = 'tool-chip' + (done ? ' done' : '');
-          chip.textContent = `${payload.tool || 'tool'}:${payload.status || 'running'}`;
+          chip.className = 'tool-chip' + (done ? '' : ' running');
+          chip.textContent = payload.tool || 'tool';
           return;
         }
         if (type === 'approval_request') {
           renderApprovalCard(payload);
           return;
         }
-        if (type === 'approval_resolved') {
-          updateApprovalCard(payload.approvalId, payload.decision === 'accept', payload.decision === 'accept' ? '已允许' : `已${payload.decision}`);
-          return;
-        }
-        if (type === 'approval_rejected') {
-          updateApprovalCard(payload.approvalId, false, `已拒绝(${payload.status || 'invalid'})`);
-          return;
-        }
-        if (type === 'capabilities') {
-          const caps = Object.entries(payload.engines || {}).map(([k, v]) => `${k}:[${(v.capabilities || []).join(',')}]`).join(' | ');
-          appendSys(`能力清单: ${caps}`);
-          return;
-        }
-        if (type === 'status') {
-          appendSys(`[${engine}] ${payload.status}`);
+        if (type === 'approval_resolved' || type === 'approval_rejected') {
+          const a = state.approvals.get(payload.approvalId);
+          if (a) {
+            a.actions.innerHTML = `<span class="status-pill ${payload.decision === 'accept' ? 'ok' : 'fail'}">${payload.decision === 'accept' ? '已允许' : '已拒绝'}</span>`;
+          }
           return;
         }
         if (type === 'exit') {
           const entry = getOrCreateRunCard(runId);
           const code = Number(payload.exitCode ?? 0);
-          finishRunCard(entry, code === 0, payload.status ? `${payload.status}` : `exit ${code}`);
+          finishRunCard(entry, code === 0, code === 0 ? '已完成' : `exit ${code}`);
           return;
         }
         if (type === 'error') {
           const entry = getOrCreateRunCard(runId);
-          entry.pre.textContent += (entry.lines > 0 ? '\n' : '') + `[error] ${payload.message || ''}`;
+          entry.rawText += (entry.lines > 0 ? '\n' : '') + `[error] ${payload.message || ''}`;
+          entry.pre.textContent = entry.rawText;
           entry.lines++;
-          finishRunCard(entry, false, 'error');
-          return;
-        }
-        if (typeof payload.delta === 'string') {
-          const entry = getOrCreateRunCard(runId);
-          entry.pre.textContent += (entry.lines > 0 ? '\n' : '') + payload.delta;
-          entry.lines++;
-          scrollBottom();
+          finishRunCard(entry, false, '失败');
           return;
         }
       }
-      appendSys(typeof payload === 'string' ? payload : JSON.stringify(payload));
     }
 
     async function apiFetch(path, options = {}) {
       const base = state.apiBase.replace(/\/$/, '');
       const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
-      if (state.token && !options.skipAuth) {
-        headers.Authorization = 'Bearer ' + state.token;
-      }
+      if (state.token && !options.skipAuth) headers.Authorization = 'Bearer ' + state.token;
       const resp = await fetch(`${base}${path}`, { ...options, headers });
       if (resp.status === 401 && !options.skipAuth && state.passcode) {
         await mintToken();
@@ -1605,10 +2076,7 @@
         if (!retry.ok) throw new Error(`HTTP ${retry.status}`);
         return retry.json();
       }
-      if (!resp.ok) {
-        const msg = await resp.text().catch(() => '');
-        throw new Error(msg || `HTTP ${resp.status}`);
-      }
+      if (!resp.ok) throw new Error((await resp.text().catch(() => '')) || `HTTP ${resp.status}`);
       return resp.json();
     }
 
@@ -1616,11 +2084,7 @@
       const data = await apiFetch('/api/v1/auth/token', {
         method: 'POST',
         skipAuth: true,
-        body: JSON.stringify({
-          userId: state.userId,
-          role: 'client',
-          passcode: state.passcode,
-        }),
+        body: JSON.stringify({ userId: state.userId, role: 'client', passcode: state.passcode }),
       });
       state.token = data.token;
       persist();
@@ -1628,12 +2092,11 @@
     }
 
     async function loadWorkspace() {
-      $('drawerUser').textContent = state.userId;
       state.devices = await apiFetch('/api/v1/devices');
       if (!state.devices.length) {
         await apiFetch('/api/v1/devices', {
           method: 'POST',
-          body: JSON.stringify({ deviceId: 'mac-01', name: 'My Mac' }),
+          body: JSON.stringify({ deviceId: 'mac-01', name: 'Mac' }),
         });
         state.devices = await apiFetch('/api/v1/devices');
       }
@@ -1643,63 +2106,17 @@
 
       state.sessions = await apiFetch('/api/v1/sessions');
       if (!state.sessions.length) {
-        await createSession('默认终端', state.deviceId, false);
-        state.sessions = await apiFetch('/api/v1/sessions');
+        await createSession('新对话', state.deviceId, false);
       }
-      if (!state.sessionId || !state.sessions.some((s) => s.sessionId === state.sessionId)) {
-        state.sessionId = state.sessions[0].sessionId;
-      }
-      const curSession = state.sessions.find((s) => s.sessionId === state.sessionId);
-      if (curSession && state.devices.some((d) => d.deviceId === curSession.deviceId)) {
-        state.deviceId = curSession.deviceId;
+      // Prefer a desktop session over old shell test sessions if current selection isn't valid
+      const curExists = state.sessions.some((s) => s.sessionId === state.sessionId);
+      if (!state.sessionId || !curExists) {
+        const firstDesktop = state.sessions.find((s) => isDesktopSource(s.source));
+        state.sessionId = (firstDesktop || state.sessions[0]).sessionId;
       }
       persist();
-      renderDrawer();
+      renderSidebar();
       await selectSession(state.sessionId, true);
-    }
-
-    function renderDrawer() {
-      const devList = $('deviceList');
-      devList.innerHTML = '';
-      for (const dev of state.devices) {
-        const btn = document.createElement('button');
-        btn.className = 'item-btn' + (dev.deviceId === state.deviceId ? ' active' : '');
-        btn.innerHTML = `<span class="item-title"></span><span class="item-sub"></span>`;
-        btn.querySelector('.item-title').textContent = dev.name || dev.deviceId;
-        btn.querySelector('.item-sub').textContent = `daemon:${dev.deviceId}`;
-        btn.onclick = () => {
-          state.deviceId = dev.deviceId;
-          persist();
-          renderDrawer();
-          $('deviceLabel').textContent = state.deviceId;
-        };
-        devList.appendChild(btn);
-      }
-
-      const sesList = $('sessionList');
-      sesList.innerHTML = '';
-      for (const ses of state.sessions) {
-        const btn = document.createElement('button');
-        btn.className = 'item-btn' + (ses.sessionId === state.sessionId ? ' active' : '');
-        btn.innerHTML = `<span class="item-title"></span><span class="item-sub"></span>`;
-        const titleEl = btn.querySelector('.item-title');
-        titleEl.textContent = ses.title || ses.sessionId;
-        const info = sourceBadgeLabel(ses.source);
-        const badge = document.createElement('span');
-        badge.className = 'src-badge ' + info.cls;
-        badge.textContent = info.text;
-        titleEl.appendChild(badge);
-        btn.querySelector('.item-sub').textContent = `${ses.deviceId} · ${ses.nativeId ? String(ses.nativeId).slice(0, 12) : ses.sessionId}`;
-        btn.onclick = async () => {
-          openDrawer(false);
-          await selectSession(ses.sessionId, false);
-        };
-        sesList.appendChild(btn);
-      }
-      const activeSes = state.sessions.find((s) => s.sessionId === state.sessionId);
-      $('sessionTitle').textContent = activeSes ? (activeSes.title || activeSes.sessionId) : state.sessionId;
-      $('deviceLabel').textContent = state.deviceId || '--';
-      syncEngineLockUI();
     }
 
     async function createSession(title, deviceId, autoSelect = true) {
@@ -1712,7 +2129,7 @@
       state.sessionId = sessionId;
       state.deviceId = deviceId;
       persist();
-      renderDrawer();
+      renderSidebar();
       if (autoSelect) await selectSession(sessionId, false);
     }
 
@@ -1735,10 +2152,7 @@
     async function selectSession(sessionId, forceReconnect) {
       const prevSessionId = state.subscribedSessionId;
       if (prevSessionId && prevSessionId !== sessionId && state.ws && state.ws.readyState === 1) {
-        state.ws.send(JSON.stringify({
-          frameType: 'unsubscribe',
-          channel: `session:${prevSessionId}`,
-        }));
+        state.ws.send(JSON.stringify({ frameType: 'unsubscribe', channel: `session:${prevSessionId}` }));
         state.subscribedSessionId = '';
       }
       const ses = state.sessions.find((s) => s.sessionId === sessionId);
@@ -1747,17 +2161,21 @@
       state.lastSeq = 0;
       state.coldFallbackRetries = 0;
       persist();
-      renderDrawer();
+      renderSidebar();
       clearFeed();
 
-      const sessionCh = `session:${state.sessionId}`;
-      try {
-        const count = await coldReplay(sessionCh, 0);
-        if (count === 0) {
-          feed.innerHTML = '<div class="empty-state" id="emptyState">输入命令或指令发送到本机 Agent</div>';
-        }
-      } catch (e) {
-        appendSys(`历史加载失败: ${e.message}`);
+      const isDesktop = Boolean(ses && isDesktopSource(ses.source));
+      if (isDesktop) {
+        feedInner.innerHTML = '<div class="welcome-empty"><h2>正在加载对话历史...</h2></div>';
+      } else {
+        try {
+          const count = await coldReplay(`session:${state.sessionId}`, 0);
+          if (count === 0) {
+            feedInner.innerHTML = '<div class="welcome-empty"><h2>输入指令开始新对话</h2></div>';
+          } else {
+            scrollBottom(true);
+          }
+        } catch {}
       }
 
       if (forceReconnect || !state.ws || state.ws.readyState !== 1) {
@@ -1775,11 +2193,6 @@
         channel: `session:${state.sessionId}`,
         lastSeq: state.lastSeq,
       }));
-      const ses = getCurrentSession();
-      if (ses && isDesktopSource(ses.source)) {
-        sendDesktopHistoryRequest();
-        sendReconcile(null);
-      }
     }
 
     function buildWsConnectUrl() {
@@ -1809,7 +2222,7 @@
     function connectWs() {
       clearTimers();
       detachAndCloseWs();
-      setStatus('wait', '连接中');
+      setStatus('wait');
 
       const ws = new WebSocket(buildWsConnectUrl());
       state.ws = ws;
@@ -1817,7 +2230,7 @@
       ws.onopen = () => {
         if (state.ws !== ws) return;
         state.reconnectAttempt = 0;
-        setStatus('on', '在线');
+        setStatus('on');
         subscribeCurrentSession();
         state.pingTimer = setInterval(() => {
           if (state.ws === ws && ws.readyState === 1) {
@@ -1830,23 +2243,32 @@
         if (state.ws !== ws) return;
         const frame = JSON.parse(ev.data);
         const expectedChannel = `session:${state.sessionId}`;
-        if (frame.frameType === 'data') {
+
+        if (frame.frameType === 'subscribed' || frame.frameType === 'caught_up') {
+          state.coldFallbackRetries = 0;
+          if (frame.channel === expectedChannel) {
+            const ses = getCurrentSession();
+            if (ses && isDesktopSource(ses.source)) {
+              sendDesktopHistoryRequest();
+              sendReconcile(null);
+            }
+            if (!state.discovered.length && !state.discovering) {
+              sendDiscoverDesktop(true);
+            }
+          }
+        } else if (frame.frameType === 'data') {
           if (frame.channel && frame.channel !== expectedChannel) return;
           renderEvent(frame.id, frame.seq, frame.payload, false, frame.meta || null);
           if (frame.ackRequired && frame.id) {
             ws.send(JSON.stringify({ frameType: 'ack', ackId: frame.id }));
           }
-        } else if (frame.frameType === 'caught_up') {
-          state.coldFallbackRetries = 0;
         } else if (frame.frameType === 'reconnect') {
-          appendSys('网关平滑切换，正在重连...');
           ws.close();
         } else if (frame.frameType === 'error') {
           if (frame.channel && frame.channel !== expectedChannel) return;
           const code = frame.payload?.code;
           if (code === 'cursor_expired') {
             const beforeSeq = state.lastSeq;
-            appendSys('断点超窗，正在从冷归档补齐...');
             try {
               await coldReplay(frame.channel || expectedChannel, beforeSeq);
               if (state.lastSeq > beforeSeq && state.coldFallbackRetries < 2) {
@@ -1854,10 +2276,7 @@
                 subscribeCurrentSession();
               } else {
                 state.coldFallbackRetries = 0;
-                appendSys('冷归档暂未追平窗口，保留已加载历史并继续接收实时流');
-                if (state.ws && state.ws.readyState === 1) {
-                  state.ws.send(JSON.stringify({ frameType: 'subscribe', channel: expectedChannel }));
-                }
+                ws.send(JSON.stringify({ frameType: 'subscribe', channel: expectedChannel }));
               }
             } catch {}
           } else if (code === 'unauthorized') {
@@ -1868,7 +2287,7 @@
               showAuth('登录凭证已过期，请重新登录');
             }
           } else {
-            appendSys(`错误: ${frame.payload?.message || code || 'unknown'}`);
+            showToast(frame.payload?.message || code || '连接错误');
           }
         }
       };
@@ -1878,7 +2297,7 @@
         state.ws = null;
         state.subscribedSessionId = '';
         clearTimers();
-        setStatus('wait', '重连中');
+        setStatus('wait');
         const delay = Math.min(1000 * Math.pow(2, state.reconnectAttempt++), 10000);
         state.reconnectTimer = setTimeout(async () => {
           if (state.passcode && state.reconnectAttempt >= 3) {
@@ -1890,12 +2309,12 @@
 
       ws.onerror = () => {
         if (state.ws !== ws) return;
-        setStatus('', '连接异常');
+        setStatus('');
       };
     }
 
-    function sendPrompt(customText) {
-      const text = (customText ?? promptEl.value).trim();
+    function sendPrompt() {
+      const text = promptEl.value.trim();
       if (!text) return;
       const ses = getCurrentSession();
       const isDesktop = Boolean(ses && isDesktopSource(ses.source));
@@ -1908,7 +2327,7 @@
           persistDrafts();
         }
         if (!state.ws || state.ws.readyState !== 1) {
-          appendSys('当前离线，草稿已保留（clientRequestId=' + draft.clientRequestId + '）');
+          showToast('当前离线，消息已暂存');
           connectWs();
           return;
         }
@@ -1926,23 +2345,22 @@
             senderUserId: state.userId,
           },
         }));
-        appendUserBubble(`[${sourceBadgeLabel(ses.source).text}] ${text}`);
+        appendUserBubble(text);
         return;
       }
 
       if (!state.ws || state.ws.readyState !== 1) {
-        appendSys('当前离线，正在尝试重连...');
+        showToast('当前离线，正在重连...');
         connectWs();
         return;
       }
       const runId = 'run-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
-      const correlationId = 'corr-' + runId;
       state.ws.send(JSON.stringify({
         frameType: 'data',
         id: 'ui-' + runId,
         channel: `daemon:${state.deviceId}`,
         ackRequired: true,
-        meta: { correlationId, requestAtMs: Date.now() },
+        meta: { correlationId: 'corr-' + runId, requestAtMs: Date.now() },
         payload: {
           type: 'prompt',
           engine: state.engine,
@@ -1952,11 +2370,9 @@
           ephemeral: false,
         },
       }));
-      appendUserBubble(`[${state.engine}] ${text}`);
-      if (customText === undefined) {
-        promptEl.value = '';
-        promptEl.style.height = 'auto';
-      }
+      appendUserBubble(text);
+      promptEl.value = '';
+      promptEl.style.height = 'auto';
     }
 
     function sendSteer() {
@@ -1975,7 +2391,7 @@
           content: text,
         },
       }));
-      appendUserBubble(`[追加] ${text}`);
+      appendUserBubble(text);
       promptEl.value = '';
       promptEl.style.height = 'auto';
     }
@@ -1995,7 +2411,6 @@
           runId: state.activeRunId || undefined,
         },
       }));
-      appendSys('已发送停止信号');
     }
 
     function showAuth(message = '') {
@@ -2012,10 +2427,9 @@
       }
     }
 
-    // Event bindings
+    /* Event Bindings */
     $('advToggle').onclick = () => {
-      const box = $('advBox');
-      const open = box.classList.toggle('open');
+      const open = $('advBox').classList.toggle('open');
       $('advToggle').textContent = (open ? '▾' : '▸') + ' 自定义网关地址';
     };
 
@@ -2037,88 +2451,77 @@
         authErr.classList.add('show');
       } finally {
         $('loginBtn').disabled = false;
-        $('loginBtn').textContent = '连接控制台';
+        $('loginBtn').textContent = '进入工作台';
       }
     };
 
     $('menuBtn').onclick = () => openDrawer(true);
     backdrop.onclick = () => openDrawer(false);
+    $('refreshBtn').onclick = () => sendDiscoverDesktop(false);
+    $('reloadHistBtn').onclick = () => sendDesktopHistoryRequest();
     $('stopBtn').onclick = sendStop;
     $('steerBtn').onclick = sendSteer;
-    $('sendBtn').onclick = () => sendPrompt();
-    $('enginePills').onclick = (e) => {
-      const btn = e.target.closest('.engine-pill');
+    $('sendBtn').onclick = sendPrompt;
+    $('toastCloseBtn').onclick = () => $('toastBanner').classList.remove('show');
+
+    $('deviceSelect').onchange = (e) => {
+      state.deviceId = e.target.value;
+      state.discovered = [];
+      persist();
+      renderSidebar();
+      sendDiscoverDesktop(false);
+    };
+
+    $('sourceTabs').onclick = (e) => {
+      const btn = e.target.closest('.tab-btn');
+      if (!btn) return;
+      state.activeTab = btn.dataset.tab;
+      persist();
+      renderSidebar();
+    };
+
+    $('searchInput').oninput = (e) => {
+      state.searchQuery = e.target.value;
+      renderSidebar();
+    };
+
+    $('modeBar').onclick = (e) => {
+      const btn = e.target.closest('.mode-pill');
       if (!btn) return;
       state.engine = btn.dataset.engine;
-      document.querySelectorAll('.engine-pill').forEach((p) => p.classList.toggle('active', p === btn));
-      promptEl.placeholder = state.engine === 'shell' ? '发送 Shell 命令...' : `发送指令给 ${btn.textContent}...`;
+      document.querySelectorAll('#modeBar .mode-pill').forEach((p) => p.classList.toggle('active', p === btn));
+      renderHeaderAndComposer();
     };
-    $('reconnectBtn').onclick = () => { openDrawer(false); connectWs(); };
+
+    $('newChatBtn').onclick = async () => {
+      openDrawer(false);
+      state.activeTab = 'shell';
+      await createSession('新对话 ' + new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }), state.deviceId, true);
+    };
+
+    $('notifyBtn').onclick = async () => {
+      if (!('Notification' in window)) {
+        showToast('当前浏览器不支持系统通知');
+        return;
+      }
+      const res = await Notification.requestPermission();
+      showToast(res === 'granted' ? '已开启完成通知' : '未授予通知权限');
+    };
+
     $('logoutBtn').onclick = () => {
       clearTimers();
       detachAndCloseWs();
       state.token = '';
       state.passcode = '';
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
       openDrawer(false);
       showAuth();
     };
 
-    $('addDeviceBtn').onclick = async () => {
-      const id = prompt('输入设备 ID（如 mac-01）', 'mac-01');
-      if (!id || !id.trim()) return;
-      const name = prompt('设备显示名称', id.trim()) || id.trim();
-      try {
-        await apiFetch('/api/v1/devices', {
-          method: 'POST',
-          body: JSON.stringify({ deviceId: id.trim(), name: name.trim() }),
-        });
-        state.devices = await apiFetch('/api/v1/devices');
-        state.deviceId = id.trim();
-        persist();
-        renderDrawer();
-      } catch (e) {
-        alert('注册失败: ' + e.message);
-      }
-    };
-
-    $('addSessionBtn').onclick = async () => {
-      const title = prompt('新会话名称', '新任务 ' + new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
-      if (!title || !title.trim()) return;
-      openDrawer(false);
-      try {
-        await createSession(title.trim(), state.deviceId, true);
-      } catch (e) {
-        appendSys('新建会话失败: ' + e.message);
-      }
-    };
-
-    $('discoverBtn').onclick = () => {
-      openDrawer(false);
-      $('discoverModal').classList.add('open');
-      sendDiscoverDesktop();
-    };
-    $('discoverCloseBtn').onclick = () => $('discoverModal').classList.remove('open');
-    $('discoverRefreshBtn').onclick = sendDiscoverDesktop;
-    $('toastCloseBtn').onclick = () => $('toastBanner').classList.remove('show');
-    $('notifyPermBtn').onclick = async () => {
-      if (!('Notification' in window)) {
-        showToast('当前浏览器不支持系统通知');
-        return;
-      }
-      const res = await Notification.requestPermission();
-      showToast(res === 'granted' ? '已开启完成通知' : '通知权限未授予');
-    };
-
-    $('quickChips').onclick = (e) => {
-      const btn = e.target.closest('.chip');
-      if (!btn) return;
-      sendPrompt(btn.dataset.cmd);
-    };
-
     promptEl.addEventListener('input', () => {
       promptEl.style.height = 'auto';
-      promptEl.style.height = Math.min(promptEl.scrollHeight, 120) + 'px';
+      promptEl.style.height = Math.min(promptEl.scrollHeight, 150) + 'px';
     });
 
     promptEl.addEventListener('keydown', (e) => {
