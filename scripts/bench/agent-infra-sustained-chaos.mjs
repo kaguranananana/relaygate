@@ -269,32 +269,27 @@ async function pollSlotReleased(claimedTopic, issuedAtMs, maxWaitMs = 30000) {
 
 function readPromSummary(promMap) {
   const directMemMiB = {};
-  const byGw = {};
+  const perGwCounters = {};
   let lagMax = 0;
   let watermarkInflight = 0;
   let watermarkPaused = 0;
-  let watermarkCommits = 0;
-  let watermarkCommitRecords = 0;
-  let bpDropped = 0;
   let eventLoopPendingMax = 0;
 
   for (const gw of GATEWAYS) {
     const m = promMap[gw.id];
-    if (!m) { directMemMiB[gw.id] = null; continue; }
+    if (!m) {
+      directMemMiB[gw.id] = null;
+      perGwCounters[gw.id] = null;
+      continue;
+    }
     directMemMiB[gw.id] = +(metricSum(m, 'relaygate_netty_direct_memory_bytes') / (1024 * 1024)).toFixed(2);
-    const gwCommits = metricSum(m, 'relaygate_kafka_watermark_commits_total');
-    const gwCommitRecords = metricSum(m, 'relaygate_kafka_watermark_commit_records_total');
-    const gwBpDropped = metricSum(m, 'relaygate_outbound_backpressure_dropped');
-    byGw[gw.id] = {
-      watermarkCommits: Math.round(gwCommits),
-      watermarkCommitRecords: Math.round(gwCommitRecords),
-      bpDropped: Math.round(gwBpDropped),
-    };
     watermarkInflight += metricSum(m, 'relaygate_kafka_watermark_inflight');
     watermarkPaused += metricSum(m, 'relaygate_kafka_watermark_paused_partitions');
-    watermarkCommits += gwCommits;
-    watermarkCommitRecords += gwCommitRecords;
-    bpDropped += gwBpDropped;
+    perGwCounters[gw.id] = {
+      watermarkCommits: Math.round(metricSum(m, 'relaygate_kafka_watermark_commits_total')),
+      watermarkCommitRecords: Math.round(metricSum(m, 'relaygate_kafka_watermark_commit_records_total')),
+      bpDropped: Math.round(metricSum(m, 'relaygate_outbound_backpressure_dropped')),
+    };
     const pending = metricSum(m, 'relaygate_netty_eventloop_pending_tasks');
     if (pending > eventLoopPendingMax) eventLoopPendingMax = pending;
     for (const [k, v] of m.entries()) {
@@ -305,32 +300,46 @@ function readPromSummary(promMap) {
   }
   return {
     directMemMiB,
-    byGw,
+    perGwCounters,
     lagMax: Math.round(lagMax),
     watermarkInflight: Math.round(watermarkInflight),
     watermarkPaused: Math.round(watermarkPaused),
-    watermarkCommits: Math.round(watermarkCommits),
-    watermarkCommitRecords: Math.round(watermarkCommitRecords),
-    bpDropped: Math.round(bpDropped),
     eventLoopPendingMax: Math.round(eventLoopPendingMax),
   };
 }
 
-function monotonicCounterDelta(prevByGw, currByGw, field) {
-  let delta = 0;
-  for (const [gwId, curr] of Object.entries(currByGw || {})) {
-    const prevVal = prevByGw?.[gwId]?.[field];
-    const currVal = curr?.[field] ?? 0;
-    if (prevVal === undefined) {
-      delta += currVal;
-    } else if (currVal >= prevVal) {
-      delta += currVal - prevVal;
-    } else {
-      // Gateway restarted and reset its Prometheus counter
-      delta += currVal;
+/**
+ * Reset-safe per-gateway counter accumulator.
+ * Prevents negative deltas when a gateway stops or restarts (resetting its counters to 0).
+ */
+function createCounterDeltaTracker(initialSnap) {
+  const prevByGw = {};
+  const totals = { watermarkCommits: 0, watermarkCommitRecords: 0, bpDropped: 0 };
+  for (const gw of GATEWAYS) {
+    if (initialSnap.perGwCounters[gw.id]) {
+      prevByGw[gw.id] = { ...initialSnap.perGwCounters[gw.id] };
     }
   }
-  return delta;
+  return {
+    update(snap) {
+      const delta = { watermarkCommits: 0, watermarkCommitRecords: 0, bpDropped: 0 };
+      for (const gw of GATEWAYS) {
+        const cur = snap.perGwCounters[gw.id];
+        if (!cur) continue;
+        const prev = prevByGw[gw.id];
+        for (const key of Object.keys(delta)) {
+          const d = !prev ? cur[key] : (cur[key] >= prev[key] ? cur[key] - prev[key] : cur[key]);
+          delta[key] += d;
+          totals[key] += d;
+        }
+        prevByGw[gw.id] = { ...cur };
+      }
+      return delta;
+    },
+    getTotals() {
+      return { ...totals };
+    },
+  };
 }
 
 function estimateLinearSlope(xs, ys) {
@@ -454,9 +463,18 @@ async function main() {
   const allHealthyLatencies = [];
   const gw2MigrationLatenciesMs = [];
   const gw2ReconnectFrames = new Set();
+  let gw2MigrationFailures = 0;
+  let unexpectedHealthyCloses = 0;
+  const reconnectErrors = [];
   let waveReconnectCount = 0;
   let waveReconnectFailures = 0;
   const waveCatchupLatenciesMs = [];
+
+  function recordReconnectError(scope, streamIdx, err) {
+    if (reconnectErrors.length < 50) {
+      reconnectErrors.push({ scope, streamIdx, message: String(err?.message || err) });
+    }
+  }
 
   function handleHealthyFrame(streamIdx, f) {
     if (f.frameType !== 'data' || !f.channel || f.channel !== channels[streamIdx] || !f.id) return;
@@ -506,7 +524,10 @@ async function main() {
           if (f.frameType === 'reconnect' && targetGwIdx === 1 && !entry.migrating) {
             gw2ReconnectFrames.add(streamIdx);
             entry.migrating = true;
-            migrateFromGw2(streamIdx, t0_gw2Fault || performance.now()).catch(() => {});
+            migrateFromGw2(streamIdx, t0_gw2Fault || performance.now()).catch((err) => {
+              gw2MigrationFailures++;
+              recordReconnectError('gw2-reconnect-frame', streamIdx, err);
+            });
             return;
           }
           handleHealthyFrame(streamIdx, f);
@@ -515,12 +536,26 @@ async function main() {
           if (entry.closing) return;
           if (targetGwIdx === 1 && gw2Down && !entry.migrating) {
             entry.migrating = true;
-            migrateFromGw2(streamIdx, t0_gw2Fault || performance.now()).catch(() => {});
+            migrateFromGw2(streamIdx, t0_gw2Fault || performance.now()).catch((err) => {
+              gw2MigrationFailures++;
+              recordReconnectError('gw2-close', streamIdx, err);
+            });
+            return;
+          }
+          if (!entry.migrating) {
+            unexpectedHealthyCloses++;
+            entry.migrating = true;
+            const fallbackGw = (targetGwIdx === 1 && gw2Down) ? 2 : targetGwIdx;
+            const replayCursor = st.maxServerSeq > 0 ? st.maxServerSeq : 0;
+            subscribeHealthy(streamIdx, fallbackGw, replayCursor, 'unexpected-close').catch((err) => {
+              recordReconnectError('unexpected-close', streamIdx, err);
+            });
           }
         },
       });
     } catch (err) {
       if (reason === 'wave') waveReconnectFailures++;
+      recordReconnectError(reason, streamIdx, err);
       throw err;
     }
     const entry = { ws, gwIdx: targetGwIdx, closing: false, migrating: false };
@@ -598,31 +633,33 @@ async function main() {
 
   // Baseline telemetry BEFORE pausing slow reads and starting sustained load
   const promStart = readPromSummary(await scrapeLiveProms());
+  const counterTracker = createCounterDeltaTracker(promStart);
   const baselineDirectMem = promStart.directMemMiB;
   slowSubs.forEach((s) => s.client.pauseReads());
 
-  // Send periodic protocol-level ping heartbeats (< 35s reader-idle-seconds) so healthy,
-  // slow-read (paused TCP reads), and publisher sockets remain alive across multi-minute runs.
+  // Periodic keepalive ping every 15s (well inside server 35s * 2 = 70s idle timeout)
+  // Sent on healthy subscribers, raw-TCP slow subscribers (pause() only pauses reads), and publishers.
+  let heartbeatsSent = 0;
   const heartbeatTimer = setInterval(() => {
-    const pingFrame = { frameType: 'ping' };
+    const pingFrame = { frameType: 'ping', ts: Date.now() };
     for (const entry of healthySubs.values()) {
-      if (!entry.closing && entry.ws && !entry.ws.isClosed?.()) {
-        try { entry.ws.send(pingFrame); } catch { /* ignore transient close */ }
+      if (!entry.closing && entry.ws.isOpen()) {
+        try { entry.ws.send(pingFrame); heartbeatsSent++; } catch { /* ignore closing socket */ }
       }
     }
-    for (const slow of slowSubs) {
-      try { slow.client.send(pingFrame); } catch { /* ignore */ }
+    for (const s of slowSubs) {
+      try { s.client.send(pingFrame); heartbeatsSent++; } catch { /* ignore destroyed socket */ }
     }
     for (const list of publishersByGw) {
-      for (const pub of list) {
-        try { pub.send(pingFrame); } catch { /* ignore */ }
+      for (const p of list) {
+        if (p.isOpen()) {
+          try { p.send(pingFrame); heartbeatsSent++; } catch { /* ignore closing socket */ }
+        }
       }
     }
-  }, 15_000);
+  }, 15000);
 
   const timeSeries = [];
-  let prevPromByGw = { ...(promStart.byGw || {}) };
-  let totalBpDroppedAccum = 0;
   let sampleIdx = 0;
   let sampling = false;
   const runStartMs = performance.now();
@@ -632,11 +669,10 @@ async function main() {
     try {
       const [promRaw, containers] = await Promise.all([scrapeLiveProms(), sampleContainers()]);
       const snap = readPromSummary(promRaw);
+      const deltas = counterTracker.update(snap);
       const latStats = computeStats(windowLatencies);
       windowLatencies = [];
       const elapsedSec = Math.round((performance.now() - runStartMs) / 1000);
-      const bpDelta = monotonicCounterDelta(prevPromByGw, snap.byGw, 'bpDropped');
-      totalBpDroppedAccum += bpDelta;
       timeSeries.push({
         sample: ++sampleIdx,
         elapsedSec,
@@ -646,15 +682,12 @@ async function main() {
         lagMax: snap.lagMax,
         watermarkInflight: snap.watermarkInflight,
         watermarkPaused: snap.watermarkPaused,
-        watermarkCommitsDelta: monotonicCounterDelta(prevPromByGw, snap.byGw, 'watermarkCommits'),
-        watermarkCommitRecordsDelta: monotonicCounterDelta(prevPromByGw, snap.byGw, 'watermarkCommitRecords'),
-        bpDroppedDelta: bpDelta,
+        watermarkCommitsDelta: deltas.watermarkCommits,
+        watermarkCommitRecordsDelta: deltas.watermarkCommitRecords,
+        bpDroppedDelta: deltas.bpDropped,
         eventLoopPendingMax: snap.eventLoopPendingMax,
         healthyWindowLatencyMs: latStats,
       });
-      for (const [gwId, vals] of Object.entries(snap.byGw || {})) {
-        prevPromByGw[gwId] = vals;
-      }
     } catch {
       // ignore transient scrape errors
     } finally {
@@ -821,13 +854,15 @@ async function main() {
   }
 
   clearInterval(sampleTimer);
-  clearInterval(heartbeatTimer);
   const promPeak = readPromSummary(await scrapeLiveProms());
+  counterTracker.update(promPeak);
+  const counterTotals = counterTracker.getTotals();
 
   // Destroy slow clients and verify direct memory drops back down
   slowSubs.forEach((s) => s.client.destroy());
   await sleep(2500);
   const promAfterRelease = readPromSummary(await scrapeLiveProms());
+  clearInterval(heartbeatTimer);
 
   // Dedicated cold archive fallback verification during/end of sustained run
   const coldFallback = opts.busMode === 'kafka'
@@ -874,12 +909,13 @@ async function main() {
     directMemSlopeMiBPerMin[gw.id] = estimateLinearSlope(xs, ys);
   }
 
-  const bpDroppedTotal = promPeak.bpDropped - promStart.bpDropped;
+  const bpDroppedTotal = counterTotals.bpDropped;
   const result = {
     runId,
     tag: opts.tag,
     timestamp: new Date().toISOString(),
     config: { ...opts, slowClients: slowCount, healthyClients: healthyCount },
+    keepalive: { heartbeatsSent, unexpectedHealthyCloses, reconnectErrors },
     reconciliation: {
       healthySent: totalSent,
       healthyReceived: totalReceived,
@@ -897,7 +933,7 @@ async function main() {
       failedReconnections: waveReconnectFailures,
       catchupLatencyMs: computeStats(waveCatchupLatenciesMs),
     },
-    gw2GracefulRestart: gw2ChaosReport,
+    gw2GracefulRestart: { ...gw2ChaosReport, migrationFailures: gw2MigrationFailures },
     coldArchiveFallback: coldFallback,
     backpressure: {
       slowClients: slowCount,
@@ -910,8 +946,8 @@ async function main() {
       slopeMiBPerMin: directMemSlopeMiBPerMin,
     },
     watermarkDelta: {
-      commits: promPeak.watermarkCommits - promStart.watermarkCommits,
-      commitRecords: promPeak.watermarkCommitRecords - promStart.watermarkCommitRecords,
+      commits: counterTotals.watermarkCommits,
+      commitRecords: counterTotals.watermarkCommitRecords,
       inflightEnd: promAfterRelease.watermarkInflight,
       pausedPartitionsEnd: promAfterRelease.watermarkPaused,
     },
