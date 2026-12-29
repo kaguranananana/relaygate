@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS rg_session (
     device_id VARCHAR(64) NOT NULL,
     owner_user_id VARCHAR(64) NOT NULL,
     title VARCHAR(255) NOT NULL,
+    source VARCHAR(32),
+    native_id VARCHAR(128),
     created_at BIGINT NOT NULL
 );
 

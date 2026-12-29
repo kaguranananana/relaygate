@@ -1,0 +1,648 @@
+package io.relaygate.daemon.desktop;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.relaygate.protocol.ChannelName;
+
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+/**
+ * Native Antigravity desktop session bridge:
+ * <ul>
+ *   <li>Reads authorized {@code transcript.jsonl} files incrementally and strictly sanitizes them,
+ *       distinguishing single-step {@code DONE}/{@code RUNNING} from full turn completion.</li>
+ *   <li>Delivers follow-ups strictly via loopback-only authenticated local Sidecar HTTP IPC
+ *       ({@code scripts/sidecar/relaygate-agy-bridge.mjs}). Never creates an ACP copy pretending
+ *       to be the original desktop session.</li>
+ * </ul>
+ */
+public final class AntigravityDesktopSessionBridge implements DesktopSessionBridge {
+
+    private static final Pattern REQ_TAG_PATTERN = Pattern.compile("\\[rg:([A-Za-z0-9._:\\-]+)\\]");
+
+    private final Path brainDir;
+    private final String sidecarUrl;
+    private final String sidecarToken;
+    private final ObjectMapper mapper;
+    private final HttpClient httpClient;
+    private final long pollIntervalMs;
+    private final long maxPollDurationMs;
+
+    public AntigravityDesktopSessionBridge(Path brainDir,
+                                           String sidecarUrl,
+                                           String sidecarToken,
+                                           ObjectMapper mapper) {
+        this(brainDir, sidecarUrl, sidecarToken, mapper, 1_500L, 120_000L);
+    }
+
+    public AntigravityDesktopSessionBridge(Path brainDir,
+                                           String sidecarUrl,
+                                           String sidecarToken,
+                                           ObjectMapper mapper,
+                                           long pollIntervalMs,
+                                           long maxPollDurationMs) {
+        this.brainDir = brainDir;
+        this.sidecarUrl = normalizeAndValidateLoopback(sidecarUrl);
+        this.sidecarToken = (sidecarToken == null || sidecarToken.isBlank()) ? null : sidecarToken.trim();
+        this.mapper = mapper;
+        this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+        this.pollIntervalMs = Math.max(20L, pollIntervalMs);
+        this.maxPollDurationMs = Math.max(500L, maxPollDurationMs);
+    }
+
+    @Override
+    public SessionSource source() {
+        return SessionSource.ANTIGRAVITY_DESKTOP;
+    }
+
+    @Override
+    public List<DiscoveredDesktopSession> discover(ProjectAuthorization auth, SessionBindingStore bindingStore) {
+        if (brainDir == null || !Files.isDirectory(brainDir)) {
+            return List.of();
+        }
+        List<DiscoveredDesktopSession> out = new ArrayList<>();
+        try (Stream<Path> dirs = Files.list(brainDir)) {
+            for (Path dir : dirs.filter(Files::isDirectory).toList()) {
+                String conversationId = dir.getFileName().toString();
+                Optional<Path> transcriptOpt = locateTranscript(dir);
+                if (transcriptOpt.isEmpty()) {
+                    continue;
+                }
+                Optional<SessionBinding> existing = bindingStore.findByNative(SessionSource.ANTIGRAVITY_DESKTOP, conversationId);
+                String projectRoot = resolveProjectRoot(dir, transcriptOpt.get())
+                        .orElse(existing.map(SessionBinding::projectRoot).orElse(null));
+                // Strict default-deny: never expose conversations whose projectRoot is unknown or unauthorized.
+                if (projectRoot == null || !auth.isAuthorized(projectRoot)) {
+                    continue;
+                }
+                long updatedAt = safeLastModified(transcriptOpt.get());
+                DesktopContentSanitizer.SanitizedHistory history = parseTranscript(transcriptOpt.get(), conversationId, null);
+                String title = resolveDisplayTitle(dir, history, existing.map(SessionBinding::displayTitle).orElse(conversationId));
+                String status = history.turns().isEmpty()
+                        ? "idle"
+                        : history.turns().get(history.turns().size() - 1).status();
+                out.add(new DiscoveredDesktopSession(
+                        SessionSource.ANTIGRAVITY_DESKTOP,
+                        conversationId,
+                        ProjectAuthorization.canonicalize(Path.of(projectRoot)).toString(),
+                        DesktopContentSanitizer.sanitizeText(title, 120),
+                        status,
+                        updatedAt,
+                        SessionBinding.defaultCapabilities(SessionSource.ANTIGRAVITY_DESKTOP),
+                        existing.isPresent(),
+                        existing.map(SessionBinding::relaygateSessionId).orElse(null)
+                ));
+            }
+        } catch (IOException ignored) {
+        }
+        return out;
+    }
+
+    @Override
+    public DesktopContentSanitizer.SanitizedHistory readHistory(SessionBinding binding) {
+        Path transcript = locateTranscriptForId(binding.nativeSessionId())
+                .orElseThrow(() -> new DesktopBridgeException("transcript_not_found",
+                        "antigravity transcript not found for conversation: " + binding.nativeSessionId()));
+        return parseTranscript(transcript, binding.nativeSessionId(), binding.displayTitle());
+    }
+
+    @Override
+    public List<String> snapshotTurnIds(SessionBinding binding) {
+        try {
+            return readHistory(binding).turns().stream()
+                    .map(DesktopContentSanitizer.SanitizedTurn::turnId)
+                    .toList();
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    @Override
+    public void sendFollowUp(SessionBinding binding,
+                             CommandRecord command,
+                             String senderUserId,
+                             CommandExecutionTracker tracker,
+                             DesktopEventSink sink) {
+        ChannelName ch = binding.sessionChannel();
+        if (sidecarUrl == null) {
+            CommandRecord failed = tracker.markFailed(
+                    binding.relaygateSessionId(),
+                    command.clientRequestId(),
+                    "sidecar_unavailable",
+                    "RELAYGATE_AGY_SIDECAR_URL is not configured; cannot message native Antigravity desktop session");
+            emitStatus(sink, ch, failed, false);
+            return;
+        }
+
+        String taggedText = buildTaggedPrompt(command.clientRequestId(), senderUserId, command.promptText());
+        String receiptId;
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("conversationId", binding.nativeSessionId());
+            body.put("clientRequestId", command.clientRequestId());
+            body.put("text", taggedText);
+            if (senderUserId != null && !senderUserId.isBlank()) {
+                body.put("senderUserId", senderUserId);
+            }
+            HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(URI.create(sidecarUrl + "/send-message"))
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
+            if (sidecarToken != null) {
+                reqBuilder.header("Authorization", "Bearer " + sidecarToken);
+            }
+            HttpResponse<String> resp = httpClient.send(reqBuilder.build(), HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 300) {
+                String code = resp.statusCode() == 503 ? "sidecar_unavailable" : "native_rpc_error";
+                CommandRecord failed = tracker.markFailed(binding.relaygateSessionId(), command.clientRequestId(),
+                        code, "sidecar returned HTTP " + resp.statusCode() + ": " + DesktopContentSanitizer.sanitizeText(resp.body(), 200));
+                emitStatus(sink, ch, failed, false);
+                return;
+            }
+            JsonNode parsed = mapper.readTree(resp.body());
+            String recipientId = parsed.path("recipientId").asText("");
+            if (!binding.nativeSessionId().equals(recipientId)) {
+                CommandRecord failed = tracker.markFailed(binding.relaygateSessionId(), command.clientRequestId(),
+                        "native_receipt_mismatch",
+                        "sidecar recipientId mismatch: expected " + binding.nativeSessionId() + " got " + recipientId);
+                emitStatus(sink, ch, failed, false);
+                return;
+            }
+            receiptId = parsed.path("receiptId").asText(recipientId);
+        } catch (ConnectException e) {
+            CommandRecord failed = tracker.markFailed(binding.relaygateSessionId(), command.clientRequestId(),
+                    "sidecar_unavailable", "cannot connect to local Antigravity sidecar: " + e.getMessage());
+            emitStatus(sink, ch, failed, false);
+            return;
+        } catch (HttpTimeoutException e) {
+            // Request body may already have reached agentapi; mark UNCERTAIN so caller reconciles.
+            CommandRecord unc = tracker.markUncertain(binding.relaygateSessionId(), command.clientRequestId(),
+                    "sidecar_timeout", "sidecar request timed out; reconcile before retrying");
+            emitStatus(sink, ch, unc, false);
+            return;
+        } catch (Exception e) {
+            CommandRecord failed = tracker.markFailed(binding.relaygateSessionId(), command.clientRequestId(),
+                    "sidecar_unavailable", "sidecar IPC failed: " + e.getMessage());
+            emitStatus(sink, ch, failed, false);
+            return;
+        }
+
+        CommandRecord queued = tracker.markQueued(binding.relaygateSessionId(), command.clientRequestId(), receiptId);
+        emitStatus(sink, ch, queued, false);
+        pollTranscript(binding, queued, tracker, sink);
+    }
+
+    private void pollTranscript(SessionBinding binding,
+                                CommandRecord command,
+                                CommandExecutionTracker tracker,
+                                DesktopEventSink sink) {
+        ChannelName ch = binding.sessionChannel();
+        long startedAt = System.currentTimeMillis();
+        CommandState lastState = CommandState.QUEUED;
+        while (System.currentTimeMillis() - startedAt < maxPollDurationMs) {
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
+            sleepQuietly(pollIntervalMs);
+            ReconcileOutcome outcome = reconcile(binding, command);
+            if (outcome.state() == CommandState.COMPLETED) {
+                CommandRecord done = tracker.markCompleted(
+                        binding.relaygateSessionId(), command.clientRequestId(),
+                        outcome.nativeTurnId(), outcome.assistantText(), outcome.toolCategories());
+                emitStatus(sink, ch, done, false);
+                emitTurnCompletedOnce(tracker, sink, ch, done, outcome.nativeTurnId(), "completed", outcome.assistantText());
+                return;
+            }
+            if (outcome.state() == CommandState.FAILED) {
+                CommandRecord failed = tracker.markFailed(
+                        binding.relaygateSessionId(), command.clientRequestId(),
+                        outcome.errorCode(), outcome.errorMessage());
+                emitStatus(sink, ch, failed, false);
+                emitTurnCompletedOnce(tracker, sink, ch, failed, outcome.nativeTurnId(), "failed", outcome.errorMessage());
+                return;
+            }
+            if (outcome.state() == CommandState.RUNNING && lastState != CommandState.RUNNING) {
+                CommandRecord running = tracker.markRunning(
+                        binding.relaygateSessionId(), command.clientRequestId(),
+                        outcome.nativeTurnId(), outcome.toolCategories());
+                emitStatus(sink, ch, running, false);
+                lastState = CommandState.RUNNING;
+            }
+        }
+        CommandRecord unc = tracker.markUncertain(
+                binding.relaygateSessionId(), command.clientRequestId(),
+                "poll_timeout", "timed out waiting for Antigravity turn completion in transcript.jsonl");
+        emitStatus(sink, ch, unc, false);
+    }
+
+    @Override
+    public ReconcileOutcome reconcile(SessionBinding binding, CommandRecord command) {
+        Optional<Path> transcriptOpt = locateTranscriptForId(binding.nativeSessionId());
+        if (transcriptOpt.isEmpty()) {
+            return ReconcileOutcome.error(CommandState.UNCERTAIN, command.nativeReceiptId(),
+                    "transcript_not_found", "transcript.jsonl not found for conversation " + binding.nativeSessionId());
+        }
+        DesktopContentSanitizer.SanitizedHistory history = parseTranscript(
+                transcriptOpt.get(), binding.nativeSessionId(), binding.displayTitle());
+        Optional<DesktopContentSanitizer.SanitizedTurn> matched = findMatchingTurn(history, command);
+        if (matched.isEmpty()) {
+            return ReconcileOutcome.of(
+                    command.nativeReceiptId() != null ? CommandState.QUEUED : CommandState.UNCERTAIN,
+                    command.nativeReceiptId(), null, null, List.of());
+        }
+        DesktopContentSanitizer.SanitizedTurn turn = matched.get();
+        return switch (turn.status()) {
+            case "completed" -> ReconcileOutcome.of(CommandState.COMPLETED, command.nativeReceiptId(),
+                    turn.turnId(), turn.combinedAssistantText(), turn.toolCategories());
+            case "failed", "error" -> ReconcileOutcome.error(CommandState.FAILED, command.nativeReceiptId(),
+                    "native_turn_failed", turn.combinedAssistantText());
+            default -> ReconcileOutcome.of(CommandState.RUNNING, command.nativeReceiptId(),
+                    turn.turnId(), null, turn.toolCategories());
+        };
+    }
+
+    /**
+     * Parses an Antigravity {@code transcript.jsonl} into sanitized turns.
+     *
+     * <p>Accurately distinguishes single-step {@code DONE}/{@code RUNNING} from full turn completion:
+     * historical steps inside a turn may remain {@code RUNNING}, and intermediate planner replies
+     * can carry {@code DONE} while subsequent tool calls are still active.</p>
+     */
+    public DesktopContentSanitizer.SanitizedHistory parseTranscript(Path transcriptPath,
+                                                                    String conversationId,
+                                                                    String fallbackTitle) {
+        List<JsonNode> events = new ArrayList<>();
+        try {
+            for (String line : Files.readAllLines(transcriptPath, StandardCharsets.UTF_8)) {
+                if (line == null || line.isBlank()) {
+                    continue;
+                }
+                try {
+                    events.add(mapper.readTree(line));
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (IOException e) {
+            throw new DesktopBridgeException("transcript_read_error", "failed reading transcript: " + e.getMessage(), e);
+        }
+
+        List<List<JsonNode>> groups = new ArrayList<>();
+        List<JsonNode> current = null;
+        for (JsonNode ev : events) {
+            String type = ev.path("type").asText("").toUpperCase(Locale.ROOT);
+            boolean startsNewTurn = "USER_INPUT".equals(type) || "SYSTEM_MESSAGE".equals(type)
+                    || "USER".equals(type) || "USER_MESSAGE".equals(type);
+            if (startsNewTurn || current == null) {
+                current = new ArrayList<>();
+                groups.add(current);
+            }
+            current.add(ev);
+        }
+
+        List<DesktopContentSanitizer.SanitizedTurn> turns = new ArrayList<>();
+        for (int i = 0; i < groups.size(); i++) {
+            List<JsonNode> group = groups.get(i);
+            boolean hasLaterTurn = i < groups.size() - 1;
+            turns.add(buildSanitizedTurn(group, i + 1, hasLaterTurn));
+        }
+        String title = (fallbackTitle != null && !fallbackTitle.isBlank()) ? fallbackTitle : conversationId;
+        return new DesktopContentSanitizer.SanitizedHistory(
+                SessionSource.ANTIGRAVITY_DESKTOP, conversationId, DesktopContentSanitizer.sanitizeText(title, 120), turns);
+    }
+
+    private DesktopContentSanitizer.SanitizedTurn buildSanitizedTurn(List<JsonNode> group, int turnIndex, boolean hasLaterTurn) {
+        String turnId = "turn-" + turnIndex;
+        String clientReqId = null;
+        long ts = 0L;
+        List<DesktopContentSanitizer.SanitizedMessage> messages = new ArrayList<>();
+        Set<String> tools = new LinkedHashSet<>();
+
+        boolean explicitCompleted = false;
+        boolean explicitFailed = false;
+        int lastPlannerDoneIndex = -1;
+        int lastToolOrRunningAfterPlanner = -1;
+
+        for (int i = 0; i < group.size(); i++) {
+            JsonNode ev = group.get(i);
+            String type = ev.path("type").asText("").toUpperCase(Locale.ROOT);
+            String status = ev.path("status").asText("").toUpperCase(Locale.ROOT);
+            if (i == 0 && ev.hasNonNull("turnId")) {
+                turnId = ev.get("turnId").asText(turnId);
+            } else if (i == 0 && ev.hasNonNull("id")) {
+                turnId = ev.get("id").asText(turnId);
+            }
+            long evTs = extractTs(ev);
+            if (evTs > ts) {
+                ts = evTs;
+            }
+            if (clientReqId == null) {
+                clientReqId = extractRequestId(ev);
+            }
+
+            if (DesktopContentSanitizer.isReasoningType(type.toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+
+            if ("TASK_COMPLETE".equals(type) || "TURN_COMPLETE".equals(type)
+                    || ev.path("turnComplete").asBoolean(false)
+                    || ev.hasNonNull("stopReason")) {
+                String stopReason = ev.path("stopReason").asText("").toLowerCase(Locale.ROOT);
+                if ("error".equals(stopReason) || "failed".equals(status)) {
+                    explicitFailed = true;
+                } else {
+                    explicitCompleted = true;
+                }
+            }
+
+            if ("USER_INPUT".equals(type) || "USER".equals(type) || "USER_MESSAGE".equals(type)) {
+                String txt = DesktopContentSanitizer.extractVisibleText(ev);
+                if (!txt.isEmpty()) {
+                    messages.add(new DesktopContentSanitizer.SanitizedMessage("user", DesktopContentSanitizer.sanitizeText(txt)));
+                }
+            } else if ("SYSTEM_MESSAGE".equals(type)) {
+                String txt = DesktopContentSanitizer.extractVisibleText(ev);
+                if (!txt.isEmpty()) {
+                    messages.add(new DesktopContentSanitizer.SanitizedMessage("system", DesktopContentSanitizer.sanitizeText(txt)));
+                }
+            } else if ("PLANNER_RESPONSE".equals(type) || "ASSISTANT".equals(type) || "MODEL_RESPONSE".equals(type)) {
+                String txt = DesktopContentSanitizer.extractVisibleText(ev);
+                if (!txt.isEmpty()) {
+                    messages.add(new DesktopContentSanitizer.SanitizedMessage("assistant", DesktopContentSanitizer.sanitizeText(txt)));
+                }
+                if ("ERROR".equals(status) || "FAILED".equals(status)) {
+                    explicitFailed = true;
+                } else if ("DONE".equals(status) || "COMPLETED".equals(status)) {
+                    lastPlannerDoneIndex = i;
+                }
+            } else if (type.contains("TOOL") || type.contains("COMMAND") || type.contains("FILE")
+                    || ev.has("toolName") || ev.has("tool")) {
+                String rawTool = firstNonBlank(ev.path("toolName").asText(null), ev.path("tool").asText(null), type);
+                tools.add(DesktopContentSanitizer.normalizeToolCategory(rawTool));
+                if (i > lastPlannerDoneIndex) {
+                    lastToolOrRunningAfterPlanner = i;
+                }
+            }
+        }
+
+        String turnStatus;
+        if (explicitFailed) {
+            turnStatus = "failed";
+        } else if (explicitCompleted) {
+            turnStatus = "completed";
+        } else if (hasLaterTurn) {
+            // A subsequent user/system turn proves the prior turn concluded
+            turnStatus = "completed";
+        } else if (lastPlannerDoneIndex >= 0 && lastToolOrRunningAfterPlanner < lastPlannerDoneIndex) {
+            // Planner finished cleanly and no tool call started after it (even if an earlier tool step still reads RUNNING)
+            turnStatus = "completed";
+        } else {
+            turnStatus = "running";
+        }
+
+        return new DesktopContentSanitizer.SanitizedTurn(
+                turnId, turnStatus, clientReqId, List.copyOf(tools), ts > 0 ? ts : System.currentTimeMillis(), List.copyOf(messages));
+    }
+
+    static Optional<DesktopContentSanitizer.SanitizedTurn> findMatchingTurn(
+            DesktopContentSanitizer.SanitizedHistory history, CommandRecord command) {
+        String reqId = command.clientRequestId();
+        for (DesktopContentSanitizer.SanitizedTurn turn : history.turns()) {
+            if (reqId.equals(turn.clientRequestId())) {
+                return Optional.of(turn);
+            }
+        }
+        Set<String> baseline = new LinkedHashSet<>(command.baselineTurnIds());
+        for (DesktopContentSanitizer.SanitizedTurn turn : history.turns()) {
+            if (baseline.contains(turn.turnId())) {
+                continue;
+            }
+            if (turn.combinedUserText().contains(reqId)) {
+                return Optional.of(turn);
+            }
+        }
+        return Optional.empty();
+    }
+
+    private Optional<Path> locateTranscriptForId(String conversationId) {
+        if (brainDir == null || conversationId == null || conversationId.isBlank()) {
+            return Optional.empty();
+        }
+        // Reject path traversal
+        if (conversationId.contains("/") || conversationId.contains("\\") || conversationId.contains("..")) {
+            return Optional.empty();
+        }
+        return locateTranscript(brainDir.resolve(conversationId));
+    }
+
+    private Optional<Path> locateTranscript(Path conversationDir) {
+        Path nested = conversationDir.resolve(".system_generated/logs/transcript.jsonl");
+        if (Files.isRegularFile(nested)) {
+            return Optional.of(nested);
+        }
+        Path direct = conversationDir.resolve("transcript.jsonl");
+        if (Files.isRegularFile(direct)) {
+            return Optional.of(direct);
+        }
+        return Optional.empty();
+    }
+
+    private Optional<String> resolveProjectRoot(Path conversationDir, Path transcript) {
+        for (String metaName : List.of("metadata.json", "conversation.json")) {
+            Path metaFile = conversationDir.resolve(metaName);
+            if (Files.isRegularFile(metaFile)) {
+                try {
+                    JsonNode meta = mapper.readTree(Files.readString(metaFile, StandardCharsets.UTF_8));
+                    String found = firstNonBlank(
+                            meta.path("projectRoot").asText(null),
+                            meta.path("workspaceRoot").asText(null),
+                            meta.path("workspace").asText(null),
+                            meta.path("cwd").asText(null)
+                    );
+                    if (found != null) {
+                        return Optional.of(found);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        try (Stream<String> lines = Files.lines(transcript, StandardCharsets.UTF_8)) {
+            for (String line : lines.limit(10).toList()) {
+                try {
+                    JsonNode node = mapper.readTree(line);
+                    String found = firstNonBlank(
+                            node.path("projectRoot").asText(null),
+                            node.path("workspaceRoot").asText(null),
+                            node.path("workspace").asText(null),
+                            node.path("cwd").asText(null)
+                    );
+                    if (found != null) {
+                        return Optional.of(found);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return Optional.empty();
+    }
+
+    private String resolveDisplayTitle(Path conversationDir,
+                                       DesktopContentSanitizer.SanitizedHistory history,
+                                       String fallback) {
+        Path metaFile = conversationDir.resolve("metadata.json");
+        if (Files.isRegularFile(metaFile)) {
+            try {
+                JsonNode meta = mapper.readTree(Files.readString(metaFile, StandardCharsets.UTF_8));
+                String t = firstNonBlank(meta.path("title").asText(null), meta.path("displayTitle").asText(null));
+                if (t != null) {
+                    return t;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (!history.turns().isEmpty()) {
+            String firstUser = history.turns().get(0).combinedUserText();
+            if (!firstUser.isBlank()) {
+                return firstUser.length() > 60 ? firstUser.substring(0, 60) : firstUser;
+            }
+        }
+        return fallback;
+    }
+
+    private static String extractRequestId(JsonNode ev) {
+        String explicit = firstNonBlank(ev.path("clientRequestId").asText(null), ev.path("clientUserMessageId").asText(null));
+        if (explicit != null) {
+            return explicit;
+        }
+        String text = DesktopContentSanitizer.extractVisibleText(ev);
+        if (!text.isEmpty()) {
+            Matcher m = REQ_TAG_PATTERN.matcher(text);
+            if (m.find()) {
+                return m.group(1);
+            }
+        }
+        return null;
+    }
+
+    private static String buildTaggedPrompt(String clientRequestId, String senderUserId, String promptText) {
+        String who = (senderUserId == null || senderUserId.isBlank()) ? "mobile" : senderUserId.trim();
+        return "[RelayGate user=" + who + " req=" + clientRequestId + "] [rg:" + clientRequestId + "] "
+                + (promptText == null ? "" : promptText);
+    }
+
+    private static String normalizeAndValidateLoopback(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return null;
+        }
+        String trimmed = rawUrl.trim();
+        if (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        URI uri = URI.create(trimmed);
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            throw new DesktopBridgeException("invalid_request", "RELAYGATE_AGY_SIDECAR_URL must use http/https");
+        }
+        if (!"127.0.0.1".equals(host) && !"localhost".equals(host) && !"::1".equals(host) && !"[::1]".equals(host)) {
+            throw new DesktopBridgeException("invalid_request",
+                    "RELAYGATE_AGY_SIDECAR_URL must be loopback-only (127.0.0.1/localhost/::1), got: " + host);
+        }
+        return trimmed;
+    }
+
+    private static void emitStatus(DesktopEventSink sink, ChannelName ch, CommandRecord rec, boolean duplicate) {
+        sink.emit(ch, "cmd-" + rec.clientRequestId() + "-" + rec.state().name().toLowerCase(Locale.ROOT) + "-" + rec.updatedAtMs(),
+                rec.toStatusPayload(duplicate),
+                Map.of("kind", "command_status", "source", rec.source().wireName(),
+                        "clientRequestId", rec.clientRequestId(), "state", rec.state().name()));
+    }
+
+    private static void emitTurnCompletedOnce(CommandExecutionTracker tracker,
+                                              DesktopEventSink sink,
+                                              ChannelName ch,
+                                              CommandRecord rec,
+                                              String turnId,
+                                              String status,
+                                              String summary) {
+        if (!tracker.claimCompletionNotification(rec.relaygateSessionId(), turnId, rec.clientRequestId())) {
+            return;
+        }
+        String dedupKey = tracker.dedupKey(rec.relaygateSessionId(), turnId, rec.clientRequestId());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("type", "turn_completed");
+        payload.put("sessionChannel", ch.value());
+        payload.put("relaygateSessionId", rec.relaygateSessionId());
+        payload.put("source", rec.source().wireName());
+        payload.put("nativeSessionId", rec.nativeSessionId());
+        payload.put("turnId", turnId == null ? rec.clientRequestId() : turnId);
+        payload.put("clientRequestId", rec.clientRequestId());
+        payload.put("status", status);
+        if (summary != null && !summary.isBlank()) {
+            payload.put("summary", DesktopContentSanitizer.sanitizeText(summary, 500));
+        }
+        payload.put("dedupKey", dedupKey);
+        payload.put("completedAtMs", System.currentTimeMillis());
+        sink.emit(ch, "tcd-" + UUID.nameUUIDFromBytes(dedupKey.getBytes(StandardCharsets.UTF_8)),
+                payload,
+                Map.of("kind", "turn_completed", "source", rec.source().wireName(),
+                        "clientRequestId", rec.clientRequestId(), "dedupKey", dedupKey));
+    }
+
+    private static long extractTs(JsonNode n) {
+        for (String k : List.of("timestampMs", "timestamp", "ts", "createdAt", "updatedAt")) {
+            if (n.has(k) && n.get(k).isNumber()) {
+                long v = n.get(k).asLong();
+                return v < 10_000_000_000L ? v * 1_000L : v;
+            }
+        }
+        return 0L;
+    }
+
+    private static long safeLastModified(Path p) {
+        try {
+            return Files.getLastModifiedTime(p).toMillis();
+        } catch (IOException e) {
+            return System.currentTimeMillis();
+        }
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            if (v != null && !v.isBlank()) {
+                return v.trim();
+            }
+        }
+        return null;
+    }
+
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}

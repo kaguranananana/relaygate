@@ -17,7 +17,16 @@ public class ControlRepository {
     public record DeviceRecord(String deviceId, String ownerUserId, String name, String status, long createdAt) {
     }
 
-    public record SessionRecord(String sessionId, String deviceId, String ownerUserId, String title, long createdAt) {
+    public record SessionRecord(String sessionId,
+                                String deviceId,
+                                String ownerUserId,
+                                String title,
+                                long createdAt,
+                                String source,
+                                String nativeId) {
+        public SessionRecord(String sessionId, String deviceId, String ownerUserId, String title, long createdAt) {
+            this(sessionId, deviceId, ownerUserId, title, createdAt, null, null);
+        }
     }
 
     public record ArchivedEvent(
@@ -90,13 +99,17 @@ public class ControlRepository {
                 return false;
             }
             jdbc.update(
-                    "UPDATE rg_session SET device_id = ?, title = ? WHERE session_id = ? AND owner_user_id = ?",
-                    session.deviceId(), session.title(), session.sessionId(), session.ownerUserId());
+                    "UPDATE rg_session SET device_id = ?, title = ?, source = COALESCE(?, source), native_id = COALESCE(?, native_id) "
+                            + "WHERE session_id = ? AND owner_user_id = ?",
+                    session.deviceId(), session.title(), session.source(), session.nativeId(),
+                    session.sessionId(), session.ownerUserId());
             return true;
         }
         jdbc.update(
-                "INSERT INTO rg_session (session_id, device_id, owner_user_id, title, created_at) VALUES (?, ?, ?, ?, ?)",
-                session.sessionId(), session.deviceId(), session.ownerUserId(), session.title(), session.createdAt());
+                "INSERT INTO rg_session (session_id, device_id, owner_user_id, title, source, native_id, created_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                session.sessionId(), session.deviceId(), session.ownerUserId(), session.title(),
+                session.source(), session.nativeId(), session.createdAt());
         return true;
     }
 
@@ -111,25 +124,29 @@ public class ControlRepository {
     public List<SessionRecord> listSessionsByOwner(String ownerUserId, String deviceId) {
         if (deviceId != null && !deviceId.isBlank()) {
             return jdbc.query(
-                    "SELECT session_id, device_id, owner_user_id, title, created_at FROM rg_session "
+                    "SELECT session_id, device_id, owner_user_id, title, source, native_id, created_at FROM rg_session "
                             + "WHERE owner_user_id = ? AND device_id = ? ORDER BY created_at DESC",
                     (rs, rowNum) -> new SessionRecord(
                             rs.getString("session_id"),
                             rs.getString("device_id"),
                             rs.getString("owner_user_id"),
                             rs.getString("title"),
-                            rs.getLong("created_at")),
+                            rs.getLong("created_at"),
+                            rs.getString("source"),
+                            rs.getString("native_id")),
                     ownerUserId, deviceId);
         }
         return jdbc.query(
-                "SELECT session_id, device_id, owner_user_id, title, created_at FROM rg_session "
+                "SELECT session_id, device_id, owner_user_id, title, source, native_id, created_at FROM rg_session "
                         + "WHERE owner_user_id = ? ORDER BY created_at DESC",
                 (rs, rowNum) -> new SessionRecord(
                         rs.getString("session_id"),
                         rs.getString("device_id"),
                         rs.getString("owner_user_id"),
                         rs.getString("title"),
-                        rs.getLong("created_at")),
+                        rs.getLong("created_at"),
+                        rs.getString("source"),
+                        rs.getString("native_id")),
                 ownerUserId);
     }
 

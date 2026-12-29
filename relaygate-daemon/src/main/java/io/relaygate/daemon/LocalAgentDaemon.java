@@ -5,6 +5,16 @@ import io.relaygate.daemon.agent.AgentAdapter;
 import io.relaygate.daemon.agent.AntigravityAcpAdapter;
 import io.relaygate.daemon.agent.ApprovalRegistry;
 import io.relaygate.daemon.agent.CodexAppServerAdapter;
+import io.relaygate.daemon.desktop.AntigravityDesktopSessionBridge;
+import io.relaygate.daemon.desktop.CodexDesktopSessionBridge;
+import io.relaygate.daemon.desktop.CommandExecutionTracker;
+import io.relaygate.daemon.desktop.DesktopSessionBridge;
+import io.relaygate.daemon.desktop.DesktopSessionRouter;
+import io.relaygate.daemon.desktop.ProjectAuthorization;
+import io.relaygate.daemon.desktop.SessionBinding;
+import io.relaygate.daemon.desktop.SessionBindingStore;
+import io.relaygate.daemon.desktop.SessionSource;
+import io.relaygate.daemon.desktop.StdioCodexDesktopTransport;
 import io.relaygate.protocol.ChannelName;
 import io.relaygate.protocol.ChannelNamespace;
 import io.relaygate.protocol.WSEnvelope;
@@ -22,6 +32,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -94,6 +105,7 @@ public class LocalAgentDaemon {
     private static final int MAX_DIAG_META_PER_SESSION = 100;
     private final ApprovalRegistry approvalRegistry = new ApprovalRegistry(120_000L);
     private final Map<String, AgentAdapter> adapters;
+    private final DesktopSessionRouter desktopRouter;
     private final EventBatchArchiver archiver;
     private final AtomicReference<String> bearerToken;
     private final AtomicBoolean running = new AtomicBoolean(true);
@@ -132,6 +144,33 @@ public class LocalAgentDaemon {
                 "codex", new CodexAppServerAdapter(this.workDir, this.objectMapper, this.approvalRegistry),
                 "antigravity", new AntigravityAcpAdapter(this.workDir, this.objectMapper, this.approvalRegistry)
         );
+        Path stateDir = resolvePathEnv("RELAYGATE_STATE_DIR", Path.of(System.getProperty("user.home", "."), ".relaygate", "state"));
+        ProjectAuthorization projectAuth = ProjectAuthorization.fromEnvOrDefault(
+                System.getenv("RELAYGATE_AUTHORIZED_ROOTS"), this.workDir);
+        SessionBindingStore bindingStore = new SessionBindingStore(stateDir, this.objectMapper, projectAuth);
+        CommandExecutionTracker commandTracker = new CommandExecutionTracker(stateDir, this.objectMapper);
+        String codexBin = envOrDefault("RELAYGATE_CODEX_BIN", "codex");
+        long codexPollMs = envLong("RELAYGATE_CODEX_POLL_MS", 1_500L);
+        long codexInterruptedGraceMs = envLong("RELAYGATE_CODEX_INTERRUPTED_GRACE_MS", 15_000L);
+        long codexQueueGraceMs = envLong("RELAYGATE_CODEX_QUEUE_GRACE_MS", 10_000L);
+        Path agyBrainDir = resolvePathEnv("RELAYGATE_AGY_BRAIN_DIR",
+                Path.of(System.getProperty("user.home", "."), ".gemini", "antigravity", "brain"));
+        String agySidecarUrl = System.getenv("RELAYGATE_AGY_SIDECAR_URL");
+        String agySidecarToken = System.getenv("RELAYGATE_AGY_SIDECAR_TOKEN");
+        long agyPollMs = envLong("RELAYGATE_AGY_POLL_MS", 1_500L);
+        DesktopSessionBridge codexDesktop = new CodexDesktopSessionBridge(
+                new StdioCodexDesktopTransport(codexBin, this.workDir, this.objectMapper),
+                codexPollMs, codexInterruptedGraceMs, codexQueueGraceMs, 180_000L);
+        DesktopSessionBridge agyDesktop = new AntigravityDesktopSessionBridge(
+                agyBrainDir, agySidecarUrl, agySidecarToken, this.objectMapper, agyPollMs, 180_000L);
+        this.desktopRouter = new DesktopSessionRouter(
+                nodeId,
+                bindingStore,
+                commandTracker,
+                Map.of(
+                        SessionSource.CODEX_DESKTOP, codexDesktop,
+                        SessionSource.ANTIGRAVITY_DESKTOP, agyDesktop
+                ));
         this.archiver = (this.controlBaseUrl == null)
                 ? null : new EventBatchArchiver(this.controlBaseUrl, bearerToken);
     }
@@ -139,6 +178,7 @@ public class LocalAgentDaemon {
     public void start() throws InterruptedException {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             running.set(false);
+            desktopRouter.close();
             adapters.values().forEach(AgentAdapter::close);
             Process p = activeProcess.getAndSet(null);
             if (p != null) {
@@ -197,6 +237,7 @@ public class LocalAgentDaemon {
                         System.out.println("[daemon] connected to " + redactToken(connectUri)
                                 + ", subscribing " + daemonChannel + " (cwd=" + workDir.getAbsolutePath() + ")");
                         enqueueSend(webSocket, WSEnvelope.builder(WSFrameType.SUBSCRIBE).channel(daemonChannel).build());
+                        desktopRouter.reconcileAllPendingOnStartup(LocalAgentDaemon.this::emitSessionEvent);
                         pingTask.set(heartbeatScheduler.scheduleAtFixedRate(
                                 () -> enqueueSend(webSocket, WSEnvelope.builder(WSFrameType.PING)
                                         .serverTimestamp(System.currentTimeMillis()).build()),
@@ -315,6 +356,64 @@ public class LocalAgentDaemon {
             return;
         }
         String type = String.valueOf(map.get("type"));
+        if ("discover_desktop_sessions".equals(type)) {
+            ChannelName replyCh = extractReplyChannel(map);
+            if (replyCh == null) {
+                return;
+            }
+            String sourceFilter = map.get("source") == null ? null : String.valueOf(map.get("source"));
+            runner.execute(() -> desktopRouter.discover(replyCh, sourceFilter, this::emitSessionEvent));
+            return;
+        }
+        if ("bind_desktop_session".equals(type)) {
+            ChannelName replyCh = extractReplyChannel(map);
+            if (replyCh == null) {
+                return;
+            }
+            String rawSource = map.get("source") == null ? "" : String.valueOf(map.get("source"));
+            String nativeId = map.get("nativeSessionId") == null ? "" : String.valueOf(map.get("nativeSessionId"));
+            String projectRoot = map.get("projectRoot") == null ? "" : String.valueOf(map.get("projectRoot"));
+            String displayTitle = map.get("displayTitle") == null ? null : String.valueOf(map.get("displayTitle"));
+            runner.execute(() -> desktopRouter.bind(replyCh, rawSource, nativeId, projectRoot, displayTitle, this::emitSessionEvent)
+                    .ifPresent(this::registerBindingWithControlIfConfigured));
+            return;
+        }
+        if ("list_bindings".equals(type)) {
+            ChannelName replyCh = extractReplyChannel(map);
+            if (replyCh == null) {
+                return;
+            }
+            runner.execute(() -> desktopRouter.listBindings(replyCh, this::emitSessionEvent));
+            return;
+        }
+        if ("desktop_history".equals(type)) {
+            ChannelName target = extractReplyChannel(map);
+            if (target == null) {
+                return;
+            }
+            runner.execute(() -> desktopRouter.readHistory(target, this::emitSessionEvent));
+            return;
+        }
+        if ("desktop_followup".equals(type)) {
+            ChannelName target = extractReplyChannel(map);
+            if (target == null) {
+                return;
+            }
+            String clientReqId = map.get("clientRequestId") == null ? null : String.valueOf(map.get("clientRequestId"));
+            String content = map.get("content") == null ? "" : String.valueOf(map.get("content"));
+            String senderUserId = map.get("senderUserId") == null ? this.userId : String.valueOf(map.get("senderUserId"));
+            runner.execute(() -> desktopRouter.submitFollowUp(target, clientReqId, content, senderUserId, this::emitSessionEvent));
+            return;
+        }
+        if ("reconcile_command".equals(type)) {
+            ChannelName target = extractReplyChannel(map);
+            if (target == null) {
+                return;
+            }
+            String clientReqId = map.get("clientRequestId") == null ? null : String.valueOf(map.get("clientRequestId"));
+            runner.execute(() -> desktopRouter.reconcile(target, clientReqId, this::emitSessionEvent));
+            return;
+        }
         if ("capabilities".equals(type)) {
             String sessionCh = map.get("sessionChannel") == null ? null : String.valueOf(map.get("sessionChannel"));
             if (sessionCh != null && !sessionCh.isBlank()) {
@@ -385,6 +484,18 @@ public class LocalAgentDaemon {
             String correlationId = extractCorrelationId(envelope, runId);
             long requestedAtMs = envelope.getServerTimestamp() != null ? envelope.getServerTimestamp() : System.currentTimeMillis();
             ChannelName target = ChannelName.parse(sessionCh);
+            // Strict routing invariant: bound desktop sessions (or explicit desktop engine requests)
+            // MUST NEVER fall back to shell execution or allow arbitrary engine switching.
+            boolean explicitDesktop = "codex_desktop".equals(engine) || "antigravity_desktop".equals(engine)
+                    || Boolean.TRUE.equals(map.get("desktop")) || map.get("source") != null;
+            if (desktopRouter.isBoundSession(target.value()) || explicitDesktop) {
+                String clientReqId = map.get("clientRequestId") != null
+                        ? String.valueOf(map.get("clientRequestId"))
+                        : runId;
+                String senderUserId = map.get("senderUserId") == null ? this.userId : String.valueOf(map.get("senderUserId"));
+                runner.execute(() -> desktopRouter.submitFollowUp(target, clientReqId, content, senderUserId, this::emitSessionEvent));
+                return;
+            }
             if (adapters.containsKey(engine)) {
                 AgentAdapter adapter = adapters.get(engine);
                 sessionEngines.put(target.value(), engine);
@@ -650,6 +761,70 @@ public class LocalAgentDaemon {
         String workDirPath = System.getenv("RELAYGATE_WORKDIR");
         File workDir = (workDirPath == null || workDirPath.isBlank()) ? null : new File(workDirPath);
         new LocalAgentDaemon(URI.create(url), nodeId, controlUrl, token, userId, passcode, deviceName, workDir).start();
+    }
+
+    private ChannelName extractReplyChannel(Map<?, ?> map) {
+        Object raw = map.get("sessionChannel") != null ? map.get("sessionChannel") : map.get("replyChannel");
+        if (raw == null || String.valueOf(raw).isBlank()) {
+            System.err.println("[daemon] desktop command missing sessionChannel/replyChannel");
+            return null;
+        }
+        return ChannelName.parse(String.valueOf(raw).trim());
+    }
+
+    private void registerBindingWithControlIfConfigured(SessionBinding binding) {
+        if (controlBaseUrl == null) {
+            return;
+        }
+        String token = bearerToken.get();
+        if (token == null || token.isBlank()) {
+            return;
+        }
+        try {
+            Map<String, Object> body = orderedMap(
+                    "sessionId", binding.relaygateSessionId(),
+                    "deviceId", nodeId,
+                    "ownerUserId", userId,
+                    "title", binding.displayTitle(),
+                    "source", binding.source().wireName(),
+                    "nativeId", binding.nativeSessionId());
+            HttpRequest req = HttpRequest.newBuilder(URI.create(controlBaseUrl + "/api/v1/sessions"))
+                    .timeout(Duration.ofSeconds(8))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + token)
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 300) {
+                System.err.println("[daemon] control session registration failed status=" + resp.statusCode());
+            }
+        } catch (Exception e) {
+            System.err.println("[daemon] control session registration error: " + e.getMessage());
+        }
+    }
+
+    private static Path resolvePathEnv(String key, Path fallback) {
+        String raw = System.getenv(key);
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.startsWith("~/")) {
+            return Path.of(System.getProperty("user.home", "."), trimmed.substring(2));
+        }
+        return Path.of(trimmed);
+    }
+
+    private static long envLong(String key, long fallback) {
+        String raw = System.getenv(key);
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
     }
 
     private static String envOrDefault(String key, String fallback) {
