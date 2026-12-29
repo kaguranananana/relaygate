@@ -269,6 +269,7 @@ async function pollSlotReleased(claimedTopic, issuedAtMs, maxWaitMs = 30000) {
 
 function readPromSummary(promMap) {
   const directMemMiB = {};
+  const byGw = {};
   let lagMax = 0;
   let watermarkInflight = 0;
   let watermarkPaused = 0;
@@ -281,11 +282,19 @@ function readPromSummary(promMap) {
     const m = promMap[gw.id];
     if (!m) { directMemMiB[gw.id] = null; continue; }
     directMemMiB[gw.id] = +(metricSum(m, 'relaygate_netty_direct_memory_bytes') / (1024 * 1024)).toFixed(2);
+    const gwCommits = metricSum(m, 'relaygate_kafka_watermark_commits_total');
+    const gwCommitRecords = metricSum(m, 'relaygate_kafka_watermark_commit_records_total');
+    const gwBpDropped = metricSum(m, 'relaygate_outbound_backpressure_dropped');
+    byGw[gw.id] = {
+      watermarkCommits: Math.round(gwCommits),
+      watermarkCommitRecords: Math.round(gwCommitRecords),
+      bpDropped: Math.round(gwBpDropped),
+    };
     watermarkInflight += metricSum(m, 'relaygate_kafka_watermark_inflight');
     watermarkPaused += metricSum(m, 'relaygate_kafka_watermark_paused_partitions');
-    watermarkCommits += metricSum(m, 'relaygate_kafka_watermark_commits_total');
-    watermarkCommitRecords += metricSum(m, 'relaygate_kafka_watermark_commit_records_total');
-    bpDropped += metricSum(m, 'relaygate_outbound_backpressure_dropped');
+    watermarkCommits += gwCommits;
+    watermarkCommitRecords += gwCommitRecords;
+    bpDropped += gwBpDropped;
     const pending = metricSum(m, 'relaygate_netty_eventloop_pending_tasks');
     if (pending > eventLoopPendingMax) eventLoopPendingMax = pending;
     for (const [k, v] of m.entries()) {
@@ -296,6 +305,7 @@ function readPromSummary(promMap) {
   }
   return {
     directMemMiB,
+    byGw,
     lagMax: Math.round(lagMax),
     watermarkInflight: Math.round(watermarkInflight),
     watermarkPaused: Math.round(watermarkPaused),
@@ -304,6 +314,23 @@ function readPromSummary(promMap) {
     bpDropped: Math.round(bpDropped),
     eventLoopPendingMax: Math.round(eventLoopPendingMax),
   };
+}
+
+function monotonicCounterDelta(prevByGw, currByGw, field) {
+  let delta = 0;
+  for (const [gwId, curr] of Object.entries(currByGw || {})) {
+    const prevVal = prevByGw?.[gwId]?.[field];
+    const currVal = curr?.[field] ?? 0;
+    if (prevVal === undefined) {
+      delta += currVal;
+    } else if (currVal >= prevVal) {
+      delta += currVal - prevVal;
+    } else {
+      // Gateway restarted and reset its Prometheus counter
+      delta += currVal;
+    }
+  }
+  return delta;
 }
 
 function estimateLinearSlope(xs, ys) {
@@ -574,8 +601,28 @@ async function main() {
   const baselineDirectMem = promStart.directMemMiB;
   slowSubs.forEach((s) => s.client.pauseReads());
 
+  // Send periodic protocol-level ping heartbeats (< 35s reader-idle-seconds) so healthy,
+  // slow-read (paused TCP reads), and publisher sockets remain alive across multi-minute runs.
+  const heartbeatTimer = setInterval(() => {
+    const pingFrame = { frameType: 'ping' };
+    for (const entry of healthySubs.values()) {
+      if (!entry.closing && entry.ws && !entry.ws.isClosed?.()) {
+        try { entry.ws.send(pingFrame); } catch { /* ignore transient close */ }
+      }
+    }
+    for (const slow of slowSubs) {
+      try { slow.client.send(pingFrame); } catch { /* ignore */ }
+    }
+    for (const list of publishersByGw) {
+      for (const pub of list) {
+        try { pub.send(pingFrame); } catch { /* ignore */ }
+      }
+    }
+  }, 15_000);
+
   const timeSeries = [];
-  let prevProm = promStart;
+  let prevPromByGw = { ...(promStart.byGw || {}) };
+  let totalBpDroppedAccum = 0;
   let sampleIdx = 0;
   let sampling = false;
   const runStartMs = performance.now();
@@ -588,6 +635,8 @@ async function main() {
       const latStats = computeStats(windowLatencies);
       windowLatencies = [];
       const elapsedSec = Math.round((performance.now() - runStartMs) / 1000);
+      const bpDelta = monotonicCounterDelta(prevPromByGw, snap.byGw, 'bpDropped');
+      totalBpDroppedAccum += bpDelta;
       timeSeries.push({
         sample: ++sampleIdx,
         elapsedSec,
@@ -597,13 +646,15 @@ async function main() {
         lagMax: snap.lagMax,
         watermarkInflight: snap.watermarkInflight,
         watermarkPaused: snap.watermarkPaused,
-        watermarkCommitsDelta: snap.watermarkCommits - prevProm.watermarkCommits,
-        watermarkCommitRecordsDelta: snap.watermarkCommitRecords - prevProm.watermarkCommitRecords,
-        bpDroppedDelta: snap.bpDropped - prevProm.bpDropped,
+        watermarkCommitsDelta: monotonicCounterDelta(prevPromByGw, snap.byGw, 'watermarkCommits'),
+        watermarkCommitRecordsDelta: monotonicCounterDelta(prevPromByGw, snap.byGw, 'watermarkCommitRecords'),
+        bpDroppedDelta: bpDelta,
         eventLoopPendingMax: snap.eventLoopPendingMax,
         healthyWindowLatencyMs: latStats,
       });
-      prevProm = snap;
+      for (const [gwId, vals] of Object.entries(snap.byGw || {})) {
+        prevPromByGw[gwId] = vals;
+      }
     } catch {
       // ignore transient scrape errors
     } finally {
@@ -770,6 +821,7 @@ async function main() {
   }
 
   clearInterval(sampleTimer);
+  clearInterval(heartbeatTimer);
   const promPeak = readPromSummary(await scrapeLiveProms());
 
   // Destroy slow clients and verify direct memory drops back down
