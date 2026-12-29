@@ -83,17 +83,17 @@ public class WatermarkCommitCoordinator implements ConsumerAwareRebalanceListene
 
     /**
      * Called on the consumer poll thread after dispatching a polled batch.
-     * Flushes ready watermarks if batch/interval threshold is met and applies pause/resume backpressure.
+     * Flushes ready watermarks if batch/interval threshold is met, rewinds any partition wedged
+     * on a failed head offset, and applies pause/resume backpressure.
      */
     public void afterPollBatch(Consumer<?, ?> consumer) {
-        Collection<TopicPartition> owned = consumer.assignment();
-        flushReadyCommits(consumer, owned, false);
-        manageBackpressure(consumer, owned);
+        processPollThreadCycle(consumer, consumer.assignment());
     }
 
     /**
      * Called on the consumer poll thread upon {@code ListenerContainerIdleEvent}.
-     * Flushes trailing completed watermarks whose interval elapsed and resumes drained partitions.
+     * Flushes trailing completed watermarks whose interval elapsed, rewinds any partition wedged
+     * on a failed head offset, and resumes drained partitions.
      */
     public void onIdle(Consumer<?, ?> consumer, Collection<TopicPartition> ownedPartitions) {
         if (consumer == null) {
@@ -102,8 +102,55 @@ public class WatermarkCommitCoordinator implements ConsumerAwareRebalanceListene
         Collection<TopicPartition> target = (ownedPartitions == null || ownedPartitions.isEmpty())
                 ? consumer.assignment()
                 : ownedPartitions;
-        flushReadyCommits(consumer, target, false);
-        manageBackpressure(consumer, target);
+        processPollThreadCycle(consumer, target);
+    }
+
+    private void processPollThreadCycle(Consumer<?, ?> consumer,
+                                        Collection<TopicPartition> ownedPartitions) {
+        boolean hasFailedHead = hasAnyFailedHead(ownedPartitions);
+        flushReadyCommits(consumer, ownedPartitions, hasFailedHead);
+        if (hasFailedHead) {
+            recoverFailedHeads(consumer, ownedPartitions);
+        }
+        manageBackpressure(consumer, ownedPartitions);
+    }
+
+    private boolean hasAnyFailedHead(Collection<TopicPartition> ownedPartitions) {
+        if (ownedPartitions == null || ownedPartitions.isEmpty()) {
+            return false;
+        }
+        for (TopicPartition tp : ownedPartitions) {
+            if (tracker.findFailedHead(tp) >= 0L) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void recoverFailedHeads(Consumer<?, ?> consumer,
+                                    Collection<TopicPartition> ownedPartitions) {
+        for (TopicPartition tp : ownedPartitions) {
+            long failedOffset = tracker.findFailedHead(tp);
+            if (failedOffset < 0L) {
+                continue;
+            }
+            boolean wasPaused = tracker.isPaused(tp);
+            try {
+                consumer.seek(tp, failedOffset);
+                if (wasPaused) {
+                    consumer.resume(List.of(tp));
+                }
+                tracker.rewindPartitionAfterSeek(tp);
+                metrics.incrementWatermarkSeekRetries();
+                log.warn("watermark failed head rewound for retry consumer={} tp={} seekOffset={} wasPaused={}",
+                        name, tp, failedOffset, wasPaused);
+            } catch (WakeupException wakeup) {
+                throw wakeup;
+            } catch (IllegalStateException notAssigned) {
+                log.warn("watermark seek skipped (partition unassigned) consumer={} tp={} seekOffset={}",
+                        name, tp, failedOffset, notAssigned);
+            }
+        }
     }
 
     private void flushReadyCommits(Consumer<?, ?> consumer,

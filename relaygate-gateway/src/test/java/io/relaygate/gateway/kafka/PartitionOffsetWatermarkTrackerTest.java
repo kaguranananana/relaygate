@@ -93,6 +93,53 @@ class PartitionOffsetWatermarkTrackerTest {
     }
 
     @Test
+    void findFailedHeadAndRewindAfterSeekFenceStaleWorkersAndPreserveCommittedWatermark() {
+        TopicPartition tp = new TopicPartition("rg.inst.0", 2);
+        PartitionOffsetWatermarkTracker tracker = new PartitionOffsetWatermarkTracker(100, 500, 4, 2);
+        long epoch1 = tracker.registerBatch(tp, List.of(0L, 1L, 2L, 3L));
+        tracker.markPaused(tp);
+
+        // No failed head yet
+        assertThat(tracker.findFailedHead(tp)).isEqualTo(-1L);
+
+        tracker.markDone(tp, epoch1, 0L);
+        tracker.markFailed(tp, epoch1, 1L);
+        tracker.markDone(tp, epoch1, 2L);
+        // offset 3 stays PENDING (in-flight worker from epoch1)
+
+        // Flush completed prefix (offset 0 -> next=1)
+        PartitionOffsetWatermarkTracker.CommitBatch preSeek =
+                tracker.snapshotReadyCommits(List.of(tp), System.nanoTime(), true);
+        assertThat(preSeek.offsets().get(tp).offset()).isEqualTo(1L);
+        tracker.confirmCommitted(preSeek);
+
+        assertThat(tracker.findFailedHead(tp)).isEqualTo(1L);
+        assertThat(tracker.totalInFlight()).isEqualTo(3L);
+
+        tracker.rewindPartitionAfterSeek(tp);
+        assertThat(tracker.findFailedHead(tp)).isEqualTo(-1L);
+        assertThat(tracker.totalInFlight()).isZero();
+        assertThat(tracker.pausedPartitions()).isZero();
+        assertThat(tracker.isPaused(tp)).isFalse();
+
+        // Re-poll from failedOffset=1 gets new epoch; stale epoch1 completion for offset 3 is fenced
+        long epoch2 = tracker.registerBatch(tp, List.of(1L, 2L, 3L));
+        assertThat(epoch2).isNotEqualTo(epoch1);
+        tracker.markDone(tp, epoch1, 3L);
+        assertThat(tracker.partitionInFlight(tp)).isEqualTo(3);
+
+        // Completing re-polled 1, 2, 3 advances watermark cleanly to 4
+        tracker.markDone(tp, epoch2, 1L);
+        tracker.markDone(tp, epoch2, 2L);
+        tracker.markDone(tp, epoch2, 3L);
+        PartitionOffsetWatermarkTracker.CommitBatch afterRetry =
+                tracker.snapshotReadyCommits(List.of(tp), System.nanoTime(), true);
+        assertThat(afterRetry.offsets().get(tp).offset()).isEqualTo(4L);
+        assertThat(afterRetry.recordCount()).isEqualTo(3L);
+        assertThat(tracker.totalInFlight()).isZero();
+    }
+
+    @Test
     void nonContiguousOffsetsAdvanceAccurately() {
         TopicPartition tp = new TopicPartition("rg.bus", 2);
         PartitionOffsetWatermarkTracker tracker = new PartitionOffsetWatermarkTracker(100, 100, 100, 50);

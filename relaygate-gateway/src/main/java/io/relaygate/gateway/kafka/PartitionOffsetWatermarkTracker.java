@@ -374,6 +374,49 @@ public class PartitionOffsetWatermarkTracker {
     }
 
     /**
+     * Returns the offset of the head-of-line {@code FAILED} entry for {@code tp}, or {@code -1L}
+     * if the head is not failed (or partition is untracked/empty).
+     */
+    public long findFailedHead(TopicPartition tp) {
+        PartitionState state = partitions.get(tp);
+        if (state == null) {
+            return -1L;
+        }
+        synchronized (state) {
+            OffsetEntry head = state.queue.peekFirst();
+            return (head != null && head.state == STATE_FAILED) ? head.offset : -1L;
+        }
+    }
+
+    /**
+     * Rewinds tracking state for {@code tp} after {@code consumer.seek(tp, failedOffset)} on the
+     * consumer poll thread. Clears all queued entries at/after the failed head, decrements
+     * {@code totalInFlight}, bumps the partition epoch so stale in-flight worker completions are
+     * fenced, clears paused state, and preserves {@code completedNextOffset}/{@code committedNextOffset}.
+     */
+    public void rewindPartitionAfterSeek(TopicPartition tp) {
+        PartitionState state = partitions.get(tp);
+        if (state == null) {
+            return;
+        }
+        synchronized (state) {
+            int dropped = state.queue.size();
+            if (dropped > 0) {
+                totalInFlight.addAndGet(-dropped);
+            }
+            state.queue.clear();
+            state.byOffset.clear();
+            state.pendingCount = 0;
+            state.epoch = epochSequence.getAndIncrement();
+            if (state.paused) {
+                state.paused = false;
+                pausedPartitionCount.decrementAndGet();
+            }
+            state.notifyAll();
+        }
+    }
+
+    /**
      * Drops all tracking state and pause flags for revoked or lost partitions cleanly.
      */
     public void clearPartitions(Collection<TopicPartition> targetPartitions) {
@@ -451,7 +494,7 @@ public class PartitionOffsetWatermarkTracker {
     }
 
     private static final class PartitionState {
-        final long epoch;
+        long epoch;
         final ArrayDeque<OffsetEntry> queue = new ArrayDeque<>();
         final HashMap<Long, OffsetEntry> byOffset = new HashMap<>();
         int pendingCount = 0;
