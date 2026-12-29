@@ -139,6 +139,13 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
                 continue;
             }
             DesktopContentSanitizer.SanitizedHistory history = parseTranscript(c.transcript(), conversationId, null);
+            // Skip internal subagent / swarm worker transcripts that have no human user messages
+            boolean hasHumanMessage = history.turns().stream()
+                    .flatMap(t -> t.messages().stream())
+                    .anyMatch(m -> "user".equals(m.role()) && m.text() != null && !m.text().isBlank());
+            if (!hasHumanMessage && existing.isEmpty()) {
+                continue;
+            }
             String title = resolveDisplayTitle(c.dir(), history, existing.map(SessionBinding::displayTitle).orElse(conversationId));
             String status = history.turns().isEmpty()
                     ? "idle"
@@ -500,12 +507,20 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
             }
 
             if ("USER_INPUT".equals(type) || "USER".equals(type) || "USER_MESSAGE".equals(type)) {
-                String txt = stripAntigravityPromptEnvelope(DesktopContentSanitizer.extractVisibleText(ev));
+                String rawTxt = DesktopContentSanitizer.extractVisibleText(ev);
+                if (isInternalSystemNotification(rawTxt)) {
+                    continue;
+                }
+                String txt = stripAntigravityPromptEnvelope(rawTxt);
                 if (!txt.isEmpty()) {
                     messages.add(new DesktopContentSanitizer.SanitizedMessage("user", DesktopContentSanitizer.sanitizeText(txt)));
                 }
             } else if ("SYSTEM_MESSAGE".equals(type)) {
-                String txt = DesktopContentSanitizer.extractVisibleText(ev);
+                String rawTxt = DesktopContentSanitizer.extractVisibleText(ev);
+                if (isInternalSystemNotification(rawTxt)) {
+                    continue;
+                }
+                String txt = stripAntigravityPromptEnvelope(rawTxt);
                 if (!txt.isEmpty()) {
                     messages.add(new DesktopContentSanitizer.SanitizedMessage("system", DesktopContentSanitizer.sanitizeText(txt)));
                 }
@@ -688,6 +703,18 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
         } catch (IOException ignored) {
         }
         return Optional.empty();
+    }
+
+    private static boolean isInternalSystemNotification(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return false;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.contains("[RelayGate ") || trimmed.contains("[rg:")) {
+            return false;
+        }
+        return trimmed.startsWith("The following is a <SYSTEM_MESSAGE>")
+                || (trimmed.startsWith("<SYSTEM_MESSAGE>") && !trimmed.contains("<USER_REQUEST>"));
     }
 
     private static String stripAntigravityPromptEnvelope(String raw) {
