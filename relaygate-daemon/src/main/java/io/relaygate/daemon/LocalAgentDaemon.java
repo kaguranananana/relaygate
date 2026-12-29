@@ -130,6 +130,19 @@ public class LocalAgentDaemon {
                             String accessPasscode,
                             String deviceDisplayName,
                             File workDir) {
+        this(serverUri, nodeId, controlBaseUrl, bearerToken, userId, accessPasscode, deviceDisplayName, workDir,
+                resolvePathEnv("RELAYGATE_STATE_DIR", Path.of(System.getProperty("user.home", "."), ".relaygate", "state")));
+    }
+
+    LocalAgentDaemon(URI serverUri,
+                     String nodeId,
+                     String controlBaseUrl,
+                     String bearerToken,
+                     String userId,
+                     String accessPasscode,
+                     String deviceDisplayName,
+                     File workDir,
+                     Path stateDir) {
         this.baseServerUri = serverUri;
         this.nodeId = nodeId;
         this.deviceDisplayName = (deviceDisplayName == null || deviceDisplayName.isBlank())
@@ -144,7 +157,6 @@ public class LocalAgentDaemon {
                 "codex", new CodexAppServerAdapter(this.workDir, this.objectMapper, this.approvalRegistry),
                 "antigravity", new AntigravityAcpAdapter(this.workDir, this.objectMapper, this.approvalRegistry)
         );
-        Path stateDir = resolvePathEnv("RELAYGATE_STATE_DIR", Path.of(System.getProperty("user.home", "."), ".relaygate", "state"));
         ProjectAuthorization projectAuth = ProjectAuthorization.fromEnvOrDefault(
                 System.getenv("RELAYGATE_AUTHORIZED_ROOTS"), this.workDir);
         SessionBindingStore bindingStore = new SessionBindingStore(stateDir, this.objectMapper, projectAuth);
@@ -158,11 +170,12 @@ public class LocalAgentDaemon {
         String agySidecarUrl = System.getenv("RELAYGATE_AGY_SIDECAR_URL");
         String agySidecarToken = System.getenv("RELAYGATE_AGY_SIDECAR_TOKEN");
         long agyPollMs = envLong("RELAYGATE_AGY_POLL_MS", 1_500L);
+        long agySettleMs = envLong("RELAYGATE_AGY_SETTLE_MS", 2_000L);
         DesktopSessionBridge codexDesktop = new CodexDesktopSessionBridge(
                 new StdioCodexDesktopTransport(codexBin, this.workDir, this.objectMapper),
                 codexPollMs, codexInterruptedGraceMs, codexQueueGraceMs, 180_000L);
         DesktopSessionBridge agyDesktop = new AntigravityDesktopSessionBridge(
-                agyBrainDir, agySidecarUrl, agySidecarToken, this.objectMapper, agyPollMs, 180_000L);
+                agyBrainDir, agySidecarUrl, agySidecarToken, this.objectMapper, agyPollMs, agySettleMs, 180_000L);
         this.desktopRouter = new DesktopSessionRouter(
                 nodeId,
                 bindingStore,
@@ -460,18 +473,7 @@ public class LocalAgentDaemon {
             String sessionCh = map.get("sessionChannel") == null ? null : String.valueOf(map.get("sessionChannel"));
             String runId = map.get("runId") == null ? null : String.valueOf(map.get("runId"));
             String engine = resolveEngine(map, sessionCh);
-            AgentAdapter adapter = adapters.get(engine);
-            if (adapter != null && sessionCh != null && !sessionCh.isBlank()) {
-                adapter.interrupt(ChannelName.parse(sessionCh), runId);
-                System.out.println("[daemon] interrupt forwarded to engine=" + engine + " session=" + sessionCh);
-                return;
-            }
-            Process p = activeProcess.getAndSet(null);
-            if (p != null) {
-                p.descendants().forEach(ProcessHandle::destroyForcibly);
-                p.destroyForcibly();
-                System.out.println("[daemon] active process stopped by remote control command");
-            }
+            handleControlStop(sessionCh, runId, engine, this::emitSessionEvent);
             return;
         }
         if ("prompt".equals(type)) {
@@ -761,6 +763,44 @@ public class LocalAgentDaemon {
         String workDirPath = System.getenv("RELAYGATE_WORKDIR");
         File workDir = (workDirPath == null || workDirPath.isBlank()) ? null : new File(workDirPath);
         new LocalAgentDaemon(URI.create(url), nodeId, controlUrl, token, userId, passcode, deviceName, workDir).start();
+    }
+
+    void handleControlStop(String sessionCh, String runId, String engine, DesktopSessionBridge.DesktopEventSink sink) {
+        if (sessionCh != null && !sessionCh.isBlank() && desktopRouter.isBoundSession(sessionCh)) {
+            ChannelName target = ChannelName.parse(sessionCh);
+            sink.emit(target, "derr-stop-" + UUID.randomUUID(),
+                    orderedMap("type", "desktop_error",
+                            "sessionChannel", target.value(),
+                            "code", "stop_not_supported",
+                            "message", "remote stop is not supported for bound native desktop sessions",
+                            "preserveDraft", false),
+                    Map.of("kind", "desktop_error", "code", "stop_not_supported"));
+            return;
+        }
+        AgentAdapter adapter = adapters.get(engine);
+        if (adapter != null && sessionCh != null && !sessionCh.isBlank()) {
+            adapter.interrupt(ChannelName.parse(sessionCh), runId);
+            System.out.println("[daemon] interrupt forwarded to engine=" + engine + " session=" + sessionCh);
+            return;
+        }
+        stopActiveShellProcess();
+    }
+
+    DesktopSessionRouter desktopRouter() {
+        return desktopRouter;
+    }
+
+    AtomicReference<Process> activeProcessRef() {
+        return activeProcess;
+    }
+
+    private void stopActiveShellProcess() {
+        Process p = activeProcess.getAndSet(null);
+        if (p != null) {
+            p.descendants().forEach(ProcessHandle::destroyForcibly);
+            p.destroyForcibly();
+            System.out.println("[daemon] active process stopped by remote control command");
+        }
     }
 
     private ChannelName extractReplyChannel(Map<?, ?> map) {

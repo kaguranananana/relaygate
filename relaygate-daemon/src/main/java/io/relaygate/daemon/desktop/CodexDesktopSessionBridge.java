@@ -106,8 +106,11 @@ public final class CodexDesktopSessionBridge implements DesktopSessionBridge {
             return readHistory(binding).turns().stream()
                     .map(DesktopContentSanitizer.SanitizedTurn::turnId)
                     .toList();
+        } catch (DesktopBridgeException e) {
+            throw e;
         } catch (Exception e) {
-            return List.of();
+            throw new DesktopBridgeException("snapshot_failed",
+                    "failed to snapshot baseline turns before enqueue: " + e.getMessage(), e);
         }
     }
 

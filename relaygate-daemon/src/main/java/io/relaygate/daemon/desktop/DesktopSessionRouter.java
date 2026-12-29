@@ -193,8 +193,19 @@ public final class DesktopSessionRouter implements AutoCloseable {
             return;
         }
 
-        // Snapshot baseline turn IDs prior to enqueueing so concurrent turns cannot spoof receipts
-        List<String> baselineTurnIds = bridge.snapshotTurnIds(binding);
+        // Snapshot baseline turn IDs prior to enqueueing so historical/concurrent turns cannot spoof receipts.
+        // Fail fast before creating a record or calling the native bridge if snapshot fails.
+        List<String> baselineTurnIds;
+        try {
+            baselineTurnIds = bridge.snapshotTurnIds(binding);
+        } catch (DesktopBridgeException e) {
+            emitError(sink, binding.sessionChannel(), e.code(), e.getMessage(), clientRequestId);
+            return;
+        } catch (Exception e) {
+            emitError(sink, binding.sessionChannel(), "snapshot_failed",
+                    "failed to snapshot baseline turns before enqueue: " + e.getMessage(), clientRequestId);
+            return;
+        }
         CommandExecutionTracker.BeginResult begin = commandTracker.beginOrGet(
                 binding, clientRequestId, content, baselineTurnIds.size(), baselineTurnIds);
         if (begin.duplicate()) {

@@ -48,13 +48,30 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
     private final ObjectMapper mapper;
     private final HttpClient httpClient;
     private final long pollIntervalMs;
+    private final long settleGraceMs;
     private final long maxPollDurationMs;
+
+    private record ParsedTurn(
+            DesktopContentSanitizer.SanitizedTurn sanitized,
+            boolean explicitTerminal,
+            boolean implicitPlannerDone,
+            int eventCount
+    ) {
+    }
+
+    private record ParsedTranscript(
+            DesktopContentSanitizer.SanitizedHistory history,
+            List<ParsedTurn> parsedTurns,
+            long fileSizeBytes,
+            long lastModifiedMs
+    ) {
+    }
 
     public AntigravityDesktopSessionBridge(Path brainDir,
                                            String sidecarUrl,
                                            String sidecarToken,
                                            ObjectMapper mapper) {
-        this(brainDir, sidecarUrl, sidecarToken, mapper, 1_500L, 120_000L);
+        this(brainDir, sidecarUrl, sidecarToken, mapper, 1_500L, 2_000L, 120_000L);
     }
 
     public AntigravityDesktopSessionBridge(Path brainDir,
@@ -63,12 +80,23 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
                                            ObjectMapper mapper,
                                            long pollIntervalMs,
                                            long maxPollDurationMs) {
+        this(brainDir, sidecarUrl, sidecarToken, mapper, pollIntervalMs, 2_000L, maxPollDurationMs);
+    }
+
+    public AntigravityDesktopSessionBridge(Path brainDir,
+                                           String sidecarUrl,
+                                           String sidecarToken,
+                                           ObjectMapper mapper,
+                                           long pollIntervalMs,
+                                           long settleGraceMs,
+                                           long maxPollDurationMs) {
         this.brainDir = brainDir;
         this.sidecarUrl = normalizeAndValidateLoopback(sidecarUrl);
         this.sidecarToken = (sidecarToken == null || sidecarToken.isBlank()) ? null : sidecarToken.trim();
         this.mapper = mapper;
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
         this.pollIntervalMs = Math.max(20L, pollIntervalMs);
+        this.settleGraceMs = Math.max(0L, settleGraceMs);
         this.maxPollDurationMs = Math.max(500L, maxPollDurationMs);
     }
 
@@ -130,12 +158,20 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
 
     @Override
     public List<String> snapshotTurnIds(SessionBinding binding) {
+        Optional<Path> transcriptOpt = locateTranscriptForId(binding.nativeSessionId());
+        if (transcriptOpt.isEmpty()) {
+            // Truly new conversation with no transcript yet: no historical turns exist to spoof.
+            return List.of();
+        }
         try {
-            return readHistory(binding).turns().stream()
+            return parseTranscript(transcriptOpt.get(), binding.nativeSessionId(), binding.displayTitle()).turns().stream()
                     .map(DesktopContentSanitizer.SanitizedTurn::turnId)
                     .toList();
+        } catch (DesktopBridgeException e) {
+            throw e;
         } catch (Exception e) {
-            return List.of();
+            throw new DesktopBridgeException("snapshot_failed",
+                    "failed to snapshot baseline Antigravity turns: " + e.getMessage(), e);
         }
     }
 
@@ -166,8 +202,9 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
             if (senderUserId != null && !senderUserId.isBlank()) {
                 body.put("senderUserId", senderUserId);
             }
+            // Use a 15s HTTP timeout (> sidecar's 10s execFile timeout) so sidecar timeout responses arrive cleanly.
             HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(URI.create(sidecarUrl + "/send-message"))
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(Duration.ofSeconds(15))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
             if (sidecarToken != null) {
@@ -175,9 +212,19 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
             }
             HttpResponse<String> resp = httpClient.send(reqBuilder.build(), HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() >= 300) {
-                String code = resp.statusCode() == 503 ? "sidecar_unavailable" : "native_rpc_error";
+                int sc = resp.statusCode();
+                String sanitizedBody = DesktopContentSanitizer.sanitizeText(resp.body(), 200);
+                // 502/504 are ambiguous: agentapi may have accepted the message before timing out or returning bad JSON.
+                if (sc == 502 || sc == 504) {
+                    CommandRecord unc = tracker.markUncertain(binding.relaygateSessionId(), command.clientRequestId(),
+                            "sidecar_ambiguous_response",
+                            "sidecar returned HTTP " + sc + " (reconcile before retrying): " + sanitizedBody);
+                    emitStatus(sink, ch, unc, false);
+                    return;
+                }
+                String code = sc == 503 ? "sidecar_unavailable" : "native_rpc_error";
                 CommandRecord failed = tracker.markFailed(binding.relaygateSessionId(), command.clientRequestId(),
-                        code, "sidecar returned HTTP " + resp.statusCode() + ": " + DesktopContentSanitizer.sanitizeText(resp.body(), 200));
+                        code, "sidecar returned HTTP " + sc + ": " + sanitizedBody);
                 emitStatus(sink, ch, failed, false);
                 return;
             }
@@ -202,6 +249,12 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
                     "sidecar_timeout", "sidecar request timed out; reconcile before retrying");
             emitStatus(sink, ch, unc, false);
             return;
+        } catch (IOException e) {
+            // Connection reset / EOF mid-response after HTTP request may already have been delivered.
+            CommandRecord unc = tracker.markUncertain(binding.relaygateSessionId(), command.clientRequestId(),
+                    "sidecar_io_error", "sidecar IPC connection interrupted (reconcile before retrying): " + e.getMessage());
+            emitStatus(sink, ch, unc, false);
+            return;
         } catch (Exception e) {
             CommandRecord failed = tracker.markFailed(binding.relaygateSessionId(), command.clientRequestId(),
                     "sidecar_unavailable", "sidecar IPC failed: " + e.getMessage());
@@ -221,32 +274,70 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
         ChannelName ch = binding.sessionChannel();
         long startedAt = System.currentTimeMillis();
         CommandState lastState = CommandState.QUEUED;
+        String settleSignature = null;
+        long settleStartMs = 0L;
+
         while (System.currentTimeMillis() - startedAt < maxPollDurationMs) {
             if (Thread.currentThread().isInterrupted()) {
                 return;
             }
             sleepQuietly(pollIntervalMs);
-            ReconcileOutcome outcome = reconcile(binding, command);
-            if (outcome.state() == CommandState.COMPLETED) {
-                CommandRecord done = tracker.markCompleted(
-                        binding.relaygateSessionId(), command.clientRequestId(),
-                        outcome.nativeTurnId(), outcome.assistantText(), outcome.toolCategories());
-                emitStatus(sink, ch, done, false);
-                emitTurnCompletedOnce(tracker, sink, ch, done, outcome.nativeTurnId(), "completed", outcome.assistantText());
-                return;
+            Optional<Path> transcriptOpt = locateTranscriptForId(binding.nativeSessionId());
+            if (transcriptOpt.isEmpty()) {
+                continue;
             }
-            if (outcome.state() == CommandState.FAILED) {
+            ParsedTranscript parsed = parseTranscriptDetailed(
+                    transcriptOpt.get(), binding.nativeSessionId(), binding.displayTitle());
+            Optional<ParsedTurn> matchedOpt = findMatchingParsedTurn(parsed, command);
+            if (matchedOpt.isEmpty()) {
+                continue;
+            }
+            ParsedTurn parsedTurn = matchedOpt.get();
+            DesktopContentSanitizer.SanitizedTurn turn = parsedTurn.sanitized();
+
+            if ("failed".equals(turn.status()) || "error".equals(turn.status())) {
                 CommandRecord failed = tracker.markFailed(
                         binding.relaygateSessionId(), command.clientRequestId(),
-                        outcome.errorCode(), outcome.errorMessage());
+                        "native_turn_failed", turn.combinedAssistantText());
                 emitStatus(sink, ch, failed, false);
-                emitTurnCompletedOnce(tracker, sink, ch, failed, outcome.nativeTurnId(), "failed", outcome.errorMessage());
+                emitTurnCompletedOnce(tracker, sink, ch, failed, turn.turnId(), "failed", turn.combinedAssistantText());
                 return;
             }
-            if (outcome.state() == CommandState.RUNNING && lastState != CommandState.RUNNING) {
+
+            if (parsedTurn.explicitTerminal()) {
+                CommandRecord done = tracker.markCompleted(
+                        binding.relaygateSessionId(), command.clientRequestId(),
+                        turn.turnId(), turn.combinedAssistantText(), turn.toolCategories());
+                emitStatus(sink, ch, done, false);
+                emitTurnCompletedOnce(tracker, sink, ch, done, turn.turnId(), "completed", turn.combinedAssistantText());
+                return;
+            }
+
+            if (parsedTurn.implicitPlannerDone()) {
+                // Multi-step guard: wait for settleGraceMs with zero new events/bytes before finalizing implicit DONE.
+                String sig = turn.turnId() + ":" + parsedTurn.eventCount() + ":" + parsed.fileSizeBytes();
+                long now = System.currentTimeMillis();
+                if (!sig.equals(settleSignature)) {
+                    settleSignature = sig;
+                    settleStartMs = now;
+                }
+                if (now - settleStartMs >= settleGraceMs) {
+                    CommandRecord done = tracker.markCompleted(
+                            binding.relaygateSessionId(), command.clientRequestId(),
+                            turn.turnId(), turn.combinedAssistantText(), turn.toolCategories());
+                    emitStatus(sink, ch, done, false);
+                    emitTurnCompletedOnce(tracker, sink, ch, done, turn.turnId(), "completed", turn.combinedAssistantText());
+                    return;
+                }
+            } else {
+                settleSignature = null;
+                settleStartMs = 0L;
+            }
+
+            if (lastState != CommandState.RUNNING) {
                 CommandRecord running = tracker.markRunning(
                         binding.relaygateSessionId(), command.clientRequestId(),
-                        outcome.nativeTurnId(), outcome.toolCategories());
+                        turn.turnId(), turn.toolCategories());
                 emitStatus(sink, ch, running, false);
                 lastState = CommandState.RUNNING;
             }
@@ -264,23 +355,31 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
             return ReconcileOutcome.error(CommandState.UNCERTAIN, command.nativeReceiptId(),
                     "transcript_not_found", "transcript.jsonl not found for conversation " + binding.nativeSessionId());
         }
-        DesktopContentSanitizer.SanitizedHistory history = parseTranscript(
+        ParsedTranscript parsed = parseTranscriptDetailed(
                 transcriptOpt.get(), binding.nativeSessionId(), binding.displayTitle());
-        Optional<DesktopContentSanitizer.SanitizedTurn> matched = findMatchingTurn(history, command);
+        Optional<ParsedTurn> matched = findMatchingParsedTurn(parsed, command);
         if (matched.isEmpty()) {
             return ReconcileOutcome.of(
                     command.nativeReceiptId() != null ? CommandState.QUEUED : CommandState.UNCERTAIN,
                     command.nativeReceiptId(), null, null, List.of());
         }
-        DesktopContentSanitizer.SanitizedTurn turn = matched.get();
-        return switch (turn.status()) {
-            case "completed" -> ReconcileOutcome.of(CommandState.COMPLETED, command.nativeReceiptId(),
-                    turn.turnId(), turn.combinedAssistantText(), turn.toolCategories());
-            case "failed", "error" -> ReconcileOutcome.error(CommandState.FAILED, command.nativeReceiptId(),
+        ParsedTurn parsedTurn = matched.get();
+        DesktopContentSanitizer.SanitizedTurn turn = parsedTurn.sanitized();
+        if ("failed".equals(turn.status()) || "error".equals(turn.status())) {
+            return ReconcileOutcome.error(CommandState.FAILED, command.nativeReceiptId(),
                     "native_turn_failed", turn.combinedAssistantText());
-            default -> ReconcileOutcome.of(CommandState.RUNNING, command.nativeReceiptId(),
-                    turn.turnId(), null, turn.toolCategories());
-        };
+        }
+        if (parsedTurn.explicitTerminal()) {
+            return ReconcileOutcome.of(CommandState.COMPLETED, command.nativeReceiptId(),
+                    turn.turnId(), turn.combinedAssistantText(), turn.toolCategories());
+        }
+        if (parsedTurn.implicitPlannerDone()
+                && System.currentTimeMillis() - parsed.lastModifiedMs() >= settleGraceMs) {
+            return ReconcileOutcome.of(CommandState.COMPLETED, command.nativeReceiptId(),
+                    turn.turnId(), turn.combinedAssistantText(), turn.toolCategories());
+        }
+        return ReconcileOutcome.of(CommandState.RUNNING, command.nativeReceiptId(),
+                turn.turnId(), null, turn.toolCategories());
     }
 
     /**
@@ -293,8 +392,18 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
     public DesktopContentSanitizer.SanitizedHistory parseTranscript(Path transcriptPath,
                                                                     String conversationId,
                                                                     String fallbackTitle) {
+        return parseTranscriptDetailed(transcriptPath, conversationId, fallbackTitle).history();
+    }
+
+    private ParsedTranscript parseTranscriptDetailed(Path transcriptPath,
+                                                     String conversationId,
+                                                     String fallbackTitle) {
         List<JsonNode> events = new ArrayList<>();
+        long fileSize = 0L;
+        long lastModified = 0L;
         try {
+            fileSize = Files.size(transcriptPath);
+            lastModified = Files.getLastModifiedTime(transcriptPath).toMillis();
             for (String line : Files.readAllLines(transcriptPath, StandardCharsets.UTF_8)) {
                 if (line == null || line.isBlank()) {
                     continue;
@@ -321,18 +430,22 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
             current.add(ev);
         }
 
-        List<DesktopContentSanitizer.SanitizedTurn> turns = new ArrayList<>();
+        List<ParsedTurn> parsedTurns = new ArrayList<>();
+        List<DesktopContentSanitizer.SanitizedTurn> sanitizedTurns = new ArrayList<>();
         for (int i = 0; i < groups.size(); i++) {
             List<JsonNode> group = groups.get(i);
             boolean hasLaterTurn = i < groups.size() - 1;
-            turns.add(buildSanitizedTurn(group, i + 1, hasLaterTurn));
+            ParsedTurn pt = buildParsedTurn(group, i + 1, hasLaterTurn);
+            parsedTurns.add(pt);
+            sanitizedTurns.add(pt.sanitized());
         }
         String title = (fallbackTitle != null && !fallbackTitle.isBlank()) ? fallbackTitle : conversationId;
-        return new DesktopContentSanitizer.SanitizedHistory(
-                SessionSource.ANTIGRAVITY_DESKTOP, conversationId, DesktopContentSanitizer.sanitizeText(title, 120), turns);
+        DesktopContentSanitizer.SanitizedHistory history = new DesktopContentSanitizer.SanitizedHistory(
+                SessionSource.ANTIGRAVITY_DESKTOP, conversationId, DesktopContentSanitizer.sanitizeText(title, 120), sanitizedTurns);
+        return new ParsedTranscript(history, parsedTurns, fileSize, lastModified);
     }
 
-    private DesktopContentSanitizer.SanitizedTurn buildSanitizedTurn(List<JsonNode> group, int turnIndex, boolean hasLaterTurn) {
+    private ParsedTurn buildParsedTurn(List<JsonNode> group, int turnIndex, boolean hasLaterTurn) {
         String turnId = "turn-" + turnIndex;
         String clientReqId = null;
         long ts = 0L;
@@ -365,7 +478,7 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
                 continue;
             }
 
-            if ("TASK_COMPLETE".equals(type) || "TURN_COMPLETE".equals(type)
+            if ("TASK_COMPLETE".equals(type) || "TURN_COMPLETE".equals(type) || "FINAL_RESPONSE".equals(type)
                     || ev.path("turnComplete").asBoolean(false)
                     || ev.hasNonNull("stopReason")) {
                 String stopReason = ev.path("stopReason").asText("").toLowerCase(Locale.ROOT);
@@ -386,7 +499,8 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
                 if (!txt.isEmpty()) {
                     messages.add(new DesktopContentSanitizer.SanitizedMessage("system", DesktopContentSanitizer.sanitizeText(txt)));
                 }
-            } else if ("PLANNER_RESPONSE".equals(type) || "ASSISTANT".equals(type) || "MODEL_RESPONSE".equals(type)) {
+            } else if ("PLANNER_RESPONSE".equals(type) || "ASSISTANT".equals(type) || "MODEL_RESPONSE".equals(type)
+                    || "FINAL_RESPONSE".equals(type)) {
                 String txt = DesktopContentSanitizer.extractVisibleText(ev);
                 if (!txt.isEmpty()) {
                     messages.add(new DesktopContentSanitizer.SanitizedMessage("assistant", DesktopContentSanitizer.sanitizeText(txt)));
@@ -406,23 +520,41 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
             }
         }
 
+        boolean explicitTerminal = explicitCompleted || hasLaterTurn;
+        boolean implicitPlannerDone = !explicitFailed && !explicitTerminal
+                && lastPlannerDoneIndex >= 0 && lastToolOrRunningAfterPlanner < lastPlannerDoneIndex;
+
         String turnStatus;
         if (explicitFailed) {
             turnStatus = "failed";
-        } else if (explicitCompleted) {
-            turnStatus = "completed";
-        } else if (hasLaterTurn) {
-            // A subsequent user/system turn proves the prior turn concluded
-            turnStatus = "completed";
-        } else if (lastPlannerDoneIndex >= 0 && lastToolOrRunningAfterPlanner < lastPlannerDoneIndex) {
-            // Planner finished cleanly and no tool call started after it (even if an earlier tool step still reads RUNNING)
+        } else if (explicitTerminal || implicitPlannerDone) {
             turnStatus = "completed";
         } else {
             turnStatus = "running";
         }
 
-        return new DesktopContentSanitizer.SanitizedTurn(
+        DesktopContentSanitizer.SanitizedTurn sanitized = new DesktopContentSanitizer.SanitizedTurn(
                 turnId, turnStatus, clientReqId, List.copyOf(tools), ts > 0 ? ts : System.currentTimeMillis(), List.copyOf(messages));
+        return new ParsedTurn(sanitized, explicitTerminal, implicitPlannerDone, group.size());
+    }
+
+    private static Optional<ParsedTurn> findMatchingParsedTurn(ParsedTranscript parsed, CommandRecord command) {
+        String reqId = command.clientRequestId();
+        for (ParsedTurn pt : parsed.parsedTurns()) {
+            if (reqId.equals(pt.sanitized().clientRequestId())) {
+                return Optional.of(pt);
+            }
+        }
+        Set<String> baseline = new LinkedHashSet<>(command.baselineTurnIds());
+        for (ParsedTurn pt : parsed.parsedTurns()) {
+            if (baseline.contains(pt.sanitized().turnId())) {
+                continue;
+            }
+            if (pt.sanitized().combinedUserText().contains(reqId)) {
+                return Optional.of(pt);
+            }
+        }
+        return Optional.empty();
     }
 
     static Optional<DesktopContentSanitizer.SanitizedTurn> findMatchingTurn(
