@@ -1460,13 +1460,20 @@
       }
 
       const sesDraft = state.pendingDrafts[state.sessionId];
-      if (sesDraft && sesDraft.clientRequestId === reqId && ['QUEUED', 'RUNNING', 'COMPLETED'].includes(upperState)) {
-        if (promptEl.value.trim() === sesDraft.text) {
-          promptEl.value = '';
-          promptEl.style.height = 'auto';
+      if (sesDraft && sesDraft.clientRequestId === reqId) {
+        if (['QUEUED', 'RUNNING', 'COMPLETED'].includes(upperState)) {
+          if (promptEl.value.trim() === sesDraft.text) {
+            promptEl.value = '';
+            promptEl.style.height = 'auto';
+          }
+          delete state.pendingDrafts[state.sessionId];
+          persistDrafts();
+        } else if (upperState === 'FAILED') {
+          // Keep prompt text in the input box so the user doesn't lose it,
+          // but retire the failed clientRequestId so retrying submits a fresh attempt.
+          delete state.pendingDrafts[state.sessionId];
+          persistDrafts();
         }
-        delete state.pendingDrafts[state.sessionId];
-        persistDrafts();
       }
       scrollBottom();
     }

@@ -520,9 +520,14 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
                 if (isInternalSystemNotification(rawTxt)) {
                     continue;
                 }
-                String txt = stripAntigravityPromptEnvelope(rawTxt);
-                if (!txt.isEmpty()) {
-                    messages.add(new DesktopContentSanitizer.SanitizedMessage("system", DesktopContentSanitizer.sanitizeText(txt)));
+                String relayText = extractRelayGateFollowupText(rawTxt);
+                if (relayText != null && !relayText.isEmpty()) {
+                    messages.add(new DesktopContentSanitizer.SanitizedMessage("user", DesktopContentSanitizer.sanitizeText(relayText)));
+                } else {
+                    String txt = stripAntigravityPromptEnvelope(rawTxt);
+                    if (!txt.isEmpty()) {
+                        messages.add(new DesktopContentSanitizer.SanitizedMessage("system", DesktopContentSanitizer.sanitizeText(txt)));
+                    }
                 }
             } else if ("PLANNER_RESPONSE".equals(type) || "ASSISTANT".equals(type) || "MODEL_RESPONSE".equals(type)
                     || "FINAL_RESPONSE".equals(type)) {
@@ -715,6 +720,22 @@ public final class AntigravityDesktopSessionBridge implements DesktopSessionBrid
         }
         return trimmed.startsWith("The following is a <SYSTEM_MESSAGE>")
                 || (trimmed.startsWith("<SYSTEM_MESSAGE>") && !trimmed.contains("<USER_REQUEST>"));
+    }
+
+    private static String extractRelayGateFollowupText(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        Matcher m = REQ_TAG_PATTERN.matcher(raw);
+        if (!m.find()) {
+            return null;
+        }
+        String after = raw.substring(m.end());
+        int closeSys = after.indexOf("</SYSTEM_MESSAGE>");
+        if (closeSys >= 0) {
+            after = after.substring(0, closeSys);
+        }
+        return after.trim();
     }
 
     private static String stripAntigravityPromptEnvelope(String raw) {
