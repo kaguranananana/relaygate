@@ -1,6 +1,7 @@
 package io.relaygate.gateway;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -31,28 +32,36 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class BackpressureAndCoreUnitTest {
 
     @Test
-    void backpressureDropsFrameAndReleasesByteBufWithoutLeak() {
+    void rejectsStalledAndClosedChannelsAndResumesAfterFlush() {
         ChannelWriteSupport.resetCountersForTest();
         EmbeddedChannel channel = new EmbeddedChannel();
-        // Force channel into unwritable state by setting low/high watermark and queuing outbound bytes
         channel.config().setWriteBufferWaterMark(new WriteBufferWaterMark(2, 4));
-        channel.write(Unpooled.wrappedBuffer(new byte[32])); // pending outbound bytes > high watermark
-        assertThat(channel.isWritable()).isFalse();
+        try {
+            ByteBuf marker = Unpooled.wrappedBuffer(new byte[32]);
+            channel.write(marker);
+            assertThat(channel.isWritable()).isFalse();
 
-        TextWebSocketFrame dropped = new TextWebSocketFrame("overflow-payload");
-        assertThat(dropped.refCnt()).isEqualTo(1);
+            EmbeddedChannel closed = new EmbeddedChannel();
+            closed.close().syncUninterruptibly();
+            assertThat(ChannelWriteSupport.writeIfWritable(channel, "overflow", "delivery")).isFalse();
+            assertThat(ChannelWriteSupport.writeWithBackpressureDeadline(
+                    channel, "stalled", "replay", System.nanoTime())).isFalse();
+            assertThat(ChannelWriteSupport.writeIfWritable(closed, "offline", "delivery")).isFalse();
+            assertThat(ChannelWriteSupport.backpressureDroppedTotal()).isEqualTo(2L);
+            assertThat(ChannelWriteSupport.inactiveDroppedTotal()).isOne();
+            assertThat(ChannelWriteSupport.acceptedTotal()).isZero();
 
-        boolean accepted = ChannelWriteSupport.writeIfWritable(channel, dropped, "test_backpressure");
-        assertThat(accepted).isFalse();
-        assertThat(dropped.refCnt()).isEqualTo(0);
-        assertThat(ChannelWriteSupport.backpressureDroppedTotal()).isEqualTo(1L);
-
-        // Paced replay write also releases cleanly if peer stays unwritable beyond shared deadline
-        TextWebSocketFrame stalledReplay = new TextWebSocketFrame("stalled-replay");
-        long expiredDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(10);
-        assertThat(ChannelWriteSupport.writeWithBackpressureDeadline(channel, stalledReplay, "replay", expiredDeadline)).isFalse();
-        assertThat(stalledReplay.refCnt()).isEqualTo(0);
-        channel.finishAndReleaseAll();
+            channel.flush();
+            assertThat(channel.isWritable()).isTrue();
+            assertThat(ChannelWriteSupport.writeIfWritable(channel, "恢复推送", "delivery")).isTrue();
+            assertThat(ChannelWriteSupport.acceptedTotal()).isOne();
+            assertThat(channel.outboundMessages()).hasSize(2);
+            assertThat(channel.outboundMessages()).first().isSameAs(marker);
+            assertThat(channel.outboundMessages()).last().isInstanceOfSatisfying(
+                    TextWebSocketFrame.class, frame -> assertThat(frame.text()).isEqualTo("恢复推送"));
+        } finally {
+            channel.finishAndReleaseAll();
+        }
     }
 
     @Test

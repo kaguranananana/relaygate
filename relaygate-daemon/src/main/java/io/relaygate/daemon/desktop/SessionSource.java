@@ -1,5 +1,7 @@
 package io.relaygate.daemon.desktop;
 
+import com.fasterxml.jackson.annotation.JsonValue;
+
 import java.util.Locale;
 
 /**
@@ -17,6 +19,7 @@ public enum SessionSource {
         this.sessionPrefix = sessionPrefix;
     }
 
+    @JsonValue
     public String wireName() {
         return wireName;
     }

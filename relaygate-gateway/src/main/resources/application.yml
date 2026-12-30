@@ -35,7 +35,6 @@ relaygate:
     bootstrap-servers: "localhost:9092"
     bus-topic: "rg.bus"
     bus-router-group: "rg-bus-router"
-    broadcast-group-prefix: "rg-bus-broadcast-"
     delivery-group-prefix: "rg-delivery-"
     instance-topic-pool:
       - "rg.inst.0"
@@ -48,15 +47,11 @@ relaygate:
     route-key-prefix: "rg:route:"
     seq-key-prefix: "rg:seq:"
     early-ack: false
-    commit-strategy: watermark
     watermark-commit-interval-millis: 100
     watermark-commit-batch-size: 500
     watermark-max-in-flight-per-partition: 500
     watermark-resume-in-flight-per-partition: 200
     watermark-revoke-drain-millis: 500
-    ack-mode: MANUAL
-    async-acks: true
-    sync-commits: true
     poll-timeout-while-paused-millis: 5
     producer-max-block-ms: 500
     producer-request-timeout-ms: 3000

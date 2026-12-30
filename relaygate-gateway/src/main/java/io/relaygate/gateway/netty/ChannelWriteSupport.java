@@ -13,9 +13,10 @@ import java.util.concurrent.locks.LockSupport;
 /**
  * Backpressure-aware outbound writer protecting Netty's Direct Memory from slow consumers.
  *
- * <p>Always checks {@link Channel#isActive()} and {@link Channel#isWritable()} before writing.
- * When dropped, explicitly invokes {@link TextWebSocketFrame#release()} to prevent ByteBuf leaks
- * and throttles warning logs (1 per 1024 drops) to avoid log storms under saturation.</p>
+ * <p>Accepts already-encoded text payloads and only allocates a {@link TextWebSocketFrame}
+ * after {@link Channel#isActive()} and {@link Channel#isWritable()} checks pass, handing the
+ * frame directly to Netty. Throttles drop logs (1 per 1024 drops) to avoid log storms under
+ * saturation.</p>
  */
 public final class ChannelWriteSupport {
 
@@ -30,17 +31,17 @@ public final class ChannelWriteSupport {
     private ChannelWriteSupport() {
     }
 
-    public static boolean writeIfWritable(Channel channel, TextWebSocketFrame frame, String purpose) {
-        return writeIfWritableWithFuture(channel, frame, purpose) != null;
+    public static boolean writeIfWritable(Channel channel, String payload, String purpose) {
+        return writeIfWritableWithFuture(channel, payload, purpose) != null;
     }
 
     /**
      * Off-EventLoop paced write for RingBuffer replays bounded by a single shared batch deadline:
      * waits briefly for Netty's EventLoop to flush TCP and restore writability, then delegates to
-     * {@link #writeIfWritable} (which releases {@code frame} cleanly if the peer remains stalled).
+     * {@link #writeIfWritable} (skipping frame allocation if interrupted or if the peer remains stalled).
      */
     public static boolean writeWithBackpressureDeadline(Channel channel,
-                                                        TextWebSocketFrame frame,
+                                                        String payload,
                                                         String purpose,
                                                         long deadlineNanos) {
         if (channel != null && channel.isActive() && !channel.isWritable()
@@ -49,22 +50,20 @@ public final class ChannelWriteSupport {
                 LockSupport.parkNanos(WRITABLE_POLL_NANOS);
                 if (Thread.currentThread().isInterrupted()) {
                     Thread.currentThread().interrupt();
-                    frame.release();
                     return false;
                 }
             }
         }
-        return writeIfWritable(channel, frame, purpose);
+        return writeIfWritable(channel, payload, purpose);
     }
 
-    public static ChannelFuture writeIfWritableWithFuture(Channel channel, TextWebSocketFrame frame, String purpose) {
+    public static ChannelFuture writeIfWritableWithFuture(Channel channel, String payload, String purpose) {
         if (channel == null || !channel.isActive()) {
             long total = INACTIVE_DROPPED.incrementAndGet();
             if ((total & LOG_THROTTLE_MASK) == 1L) {
                 log.debug("outbound frame skipped (channel inactive) purpose={} channel={} totalInactive={}",
                         purpose, channel == null ? "null" : channel.id().asShortText(), total);
             }
-            frame.release();
             return null;
         }
         if (!channel.isWritable()) {
@@ -73,9 +72,9 @@ public final class ChannelWriteSupport {
                 log.warn("outbound frame dropped by backpressure purpose={} channel={} remote={} totalDropped={}",
                         purpose, channel.id().asShortText(), channel.remoteAddress(), total);
             }
-            frame.release();
             return null;
         }
+        TextWebSocketFrame frame = new TextWebSocketFrame(payload);
         ACCEPTED_TOTAL.incrementAndGet();
         return channel.writeAndFlush(frame);
     }

@@ -347,39 +347,6 @@ class WatermarkCommitCoordinatorAndConsumersTest {
             Thread.sleep(60);
             hop2Coord.onIdle(hop2Consumer, List.of(instTp));
             assertThat(hop2Consumer.committed(Set.of(instTp)).get(instTp).offset()).isEqualTo(1L);
-
-            // 3) Broadcast: records delivery.latency + broadcast consume_wait/latency/consumed and commits
-            ConnectionRegistry connections = new ConnectionRegistry();
-            EmbeddedChannel embedded = new EmbeddedChannel();
-            connections.register("sub-1", embedded);
-            SubscriptionRegistry bcSubs = new SubscriptionRegistry();
-            bcSubs.subscribe("sub-1", ch.value());
-            MessageRouter bcRouter = new MessageRouter(
-                    new InMemoryRingBufferService(10), bcSubs,
-                    new NettyMessageDeliveryService(connections, codec, metrics),
-                    new MessageDeduplicator(), new PerChannelSeqGenerator(),
-                    new AckTracker(Duration.ofSeconds(30), 3), meters, metrics);
-            BroadcastBusConsumer broadcast = new BroadcastBusConsumer(bcRouter, exec, codec, false, meters, metrics);
-            PartitionOffsetWatermarkTracker bcTracker = new PartitionOffsetWatermarkTracker(10, 100, 100, 50);
-            WatermarkCommitCoordinator bcCoord = new WatermarkCommitCoordinator("bc", bcTracker, 100, metrics);
-            BatchConsumerAwareMessageListener<String, String> bcBatch = broadcast.asWatermarkBatchListener(bcCoord);
-
-            MockConsumer<String, String> bcConsumer = new MockConsumer<>(OffsetResetStrategy.EARLIEST);
-            bcConsumer.assign(List.of(busTp));
-            long sentTs = System.currentTimeMillis() - 12L;
-            WSEnvelope bcEnv = WSEnvelope.builder(WSFrameType.DATA)
-                    .id("bc-1").channel(ch).serverTimestamp(sentTs).payload(Map.of("delta", "hi")).build();
-            bcBatch.onMessage(List.of(
-                    new ConsumerRecord<>("rg.bus", 0, 0L, 0L, null, 0, 0, ch.value(), codec.encode(bcEnv),
-                            new org.apache.kafka.common.header.internals.RecordHeaders(), java.util.Optional.empty())
-            ), bcConsumer);
-            Thread.sleep(60);
-            bcCoord.onIdle(bcConsumer, List.of(busTp));
-            assertThat(bcConsumer.committed(Set.of(busTp)).get(busTp).offset()).isEqualTo(1L);
-            assertThat(meters.counter("relaygate.kafka.broadcast.consumed").count()).isEqualTo(1.0);
-            assertThat(meters.timer("relaygate.delivery.latency").count()).isEqualTo(1L);
-            assertThat(meters.timer("relaygate.kafka.broadcast.latency").count()).isEqualTo(1L);
-            embedded.finishAndReleaseAll();
         }
     }
 }

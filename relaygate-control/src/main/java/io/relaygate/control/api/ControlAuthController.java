@@ -8,24 +8,16 @@ import io.relaygate.protocol.ChannelName;
 import io.relaygate.protocol.ChannelNamespace;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.CrossOrigin;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Control Plane endpoints for JWT issuance, owner-authenticated device/session registration,
- * and secret-guarded internal Gateway ACL lookups.
- */
+/** Control Plane endpoints for JWT issuance, owner-scoped device/session registry, and internal ACL checks. */
 @RestController
 @CrossOrigin(origins = "*")
 public class ControlAuthController {
@@ -35,148 +27,117 @@ public class ControlAuthController {
     private final ChannelAclService aclService;
     private final ControlProperties properties;
 
-    public ControlAuthController(ControlRepository repository,
-                                 ControlJwtService jwtService,
-                                 ChannelAclService aclService,
-                                 ControlProperties properties) {
+    public ControlAuthController(ControlRepository repository, ControlJwtService jwtService,
+                                 ChannelAclService aclService, ControlProperties properties) {
         this.repository = repository;
         this.jwtService = jwtService;
         this.aclService = aclService;
         this.properties = properties;
     }
 
-    public record TokenRequest(String userId, String role, String deviceId, String passcode) {
-    }
-
-    public record RegisterDeviceRequest(String deviceId, String ownerUserId, String name) {
-    }
-
-    public record RegisterSessionRequest(String sessionId,
-                                         String deviceId,
-                                         String ownerUserId,
-                                         String title,
-                                         String source,
-                                         String nativeId) {
+    public record TokenRequest(String userId, String role, String deviceId, String passcode) {}
+    public record RegisterDeviceRequest(String deviceId, String ownerUserId, String name) {}
+    public record RegisterSessionRequest(String sessionId, String deviceId, String ownerUserId,
+                                         String title, String source, String nativeId) {
         public RegisterSessionRequest(String sessionId, String deviceId, String ownerUserId, String title) {
             this(sessionId, deviceId, ownerUserId, title, null, null);
         }
     }
 
     @PostMapping("/api/v1/auth/token")
-    public Map<String, String> issueToken(
-            @RequestBody TokenRequest req,
-            @RequestHeader(value = "X-Admin-Secret", required = false) String adminSecret,
-            @RequestHeader(value = "X-Access-Passcode", required = false) String headerPasscode) {
-        String userId = (req.userId() == null || req.userId().isBlank()) ? "dev-user" : req.userId().trim();
-        String requestedRole = (req.role() == null || req.role().isBlank()) ? "client" : req.role().trim().toLowerCase();
-        if ("admin".equals(requestedRole)) {
+    public Map<String, String> issueToken(@RequestBody TokenRequest req,
+                                          @RequestHeader(value = "X-Admin-Secret", required = false) String adminSecret,
+                                          @RequestHeader(value = "X-Access-Passcode", required = false) String headerPasscode) {
+        String userId = nonBlankOr(req.userId(), "dev-user");
+        String role = nonBlankOr(req.role(), "client").toLowerCase();
+        if ("admin".equals(role)) {
             if (!constantTimeEquals(adminSecret, properties.getAdminSecret())) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "admin role requires valid X-Admin-Secret");
             }
-        } else if (!"client".equals(requestedRole) && !"daemon".equals(requestedRole)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "unsupported role: " + requestedRole);
+        } else if (!"client".equals(role) && !"daemon".equals(role)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "unsupported role: " + role);
         } else if (properties.getAccessPasscode() != null && !properties.getAccessPasscode().isBlank()) {
-            String provided = (req.passcode() != null && !req.passcode().isBlank()) ? req.passcode() : headerPasscode;
+            String provided = nonBlankOr(req.passcode(), headerPasscode);
             if (!constantTimeEquals(provided, properties.getAccessPasscode())) {
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "invalid access passcode");
             }
         }
-        String token = jwtService.issueToken(userId, requestedRole, req.deviceId());
-        return Map.of("token", token, "userId", userId, "role", requestedRole);
+        return Map.of("token", jwtService.issueToken(userId, role, req.deviceId()), "userId", userId, "role", role);
     }
 
     @PostMapping("/api/v1/devices")
     public ResponseEntity<Map<String, Object>> registerDevice(
-            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestBody RegisterDeviceRequest req) {
-        ControlJwtService.Principal principal = jwtService.requireBearer(authorization);
-        String ownerUserId = resolveOwner(principal, req.ownerUserId());
-        ChannelName daemonChannel = ChannelName.of(ChannelNamespace.DAEMON, req.deviceId());
-        String name = (req.name() == null || req.name().isBlank()) ? req.deviceId() : req.name();
-
-        boolean saved = repository.upsertDeviceForOwner(new ControlRepository.DeviceRecord(
-                req.deviceId(), ownerUserId, name, "ONLINE", System.currentTimeMillis()));
-        if (!saved) {
+        String owner = resolveOwner(jwtService.requireBearer(auth), req.ownerUserId());
+        ChannelName ch = ChannelName.of(ChannelNamespace.DAEMON, req.deviceId());
+        if (!repository.upsertDeviceForOwner(new ControlRepository.DeviceRecord(
+                req.deviceId(), owner, nonBlankOr(req.name(), req.deviceId()), "ONLINE", System.currentTimeMillis()))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "device already owned by another user");
         }
-        aclService.warmAllowCache(ownerUserId, daemonChannel);
-        return ResponseEntity.ok(Map.of(
-                "deviceId", req.deviceId(),
-                "ownerUserId", ownerUserId,
-                "channel", daemonChannel.value()));
+        aclService.warmAllowCache(owner, ch);
+        return ResponseEntity.ok(Map.of("deviceId", req.deviceId(), "ownerUserId", owner, "channel", ch.value()));
     }
 
     @GetMapping("/api/v1/devices")
     public List<ControlRepository.DeviceRecord> listDevices(
-            @RequestHeader(value = "Authorization", required = false) String authorization) {
-        ControlJwtService.Principal principal = jwtService.requireBearer(authorization);
-        return repository.listDevicesByOwner(principal.userId());
+            @RequestHeader(value = "Authorization", required = false) String auth) {
+        return repository.listDevicesByOwner(jwtService.requireBearer(auth).userId());
     }
 
     @PostMapping("/api/v1/sessions")
     public ResponseEntity<Map<String, Object>> registerSession(
-            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestBody RegisterSessionRequest req) {
-        ControlJwtService.Principal principal = jwtService.requireBearer(authorization);
-        String ownerUserId = resolveOwner(principal, req.ownerUserId());
-        // Verify caller also owns the target device before binding a session to it
-        if (!principal.isAdmin() && !repository.findDeviceOwner(req.deviceId()).map(ownerUserId::equals).orElse(false)) {
+        ControlJwtService.Principal principal = jwtService.requireBearer(auth);
+        String owner = resolveOwner(principal, req.ownerUserId());
+        if (!principal.isAdmin() && !repository.findDeviceOwner(req.deviceId()).map(owner::equals).orElse(false)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "device not owned by caller");
         }
-
-        ChannelName sessionChannel = ChannelName.of(ChannelNamespace.SESSION, req.sessionId());
-        String title = (req.title() == null || req.title().isBlank()) ? req.sessionId() : req.title();
-        String source = (req.source() == null || req.source().isBlank()) ? null : req.source().trim();
-        String nativeId = (req.nativeId() == null || req.nativeId().isBlank()) ? null : req.nativeId().trim();
-        boolean saved = repository.upsertSessionForOwner(new ControlRepository.SessionRecord(
-                req.sessionId(), req.deviceId(), ownerUserId, title, System.currentTimeMillis(), source, nativeId));
-        if (!saved) {
+        ChannelName ch = ChannelName.of(ChannelNamespace.SESSION, req.sessionId());
+        String source = trimOrNull(req.source());
+        String nativeId = trimOrNull(req.nativeId());
+        if (!repository.upsertSessionForOwner(new ControlRepository.SessionRecord(
+                req.sessionId(), req.deviceId(), owner, nonBlankOr(req.title(), req.sessionId()),
+                System.currentTimeMillis(), source, nativeId))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "session already owned by another user");
         }
-        aclService.warmAllowCache(ownerUserId, sessionChannel);
-        Map<String, Object> resp = new java.util.LinkedHashMap<>();
+        aclService.warmAllowCache(owner, ch);
+        Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("sessionId", req.sessionId());
         resp.put("deviceId", req.deviceId());
-        resp.put("ownerUserId", ownerUserId);
-        resp.put("channel", sessionChannel.value());
-        if (source != null) {
-            resp.put("source", source);
-        }
-        if (nativeId != null) {
-            resp.put("nativeId", nativeId);
-        }
+        resp.put("ownerUserId", owner);
+        resp.put("channel", ch.value());
+        if (source != null) resp.put("source", source);
+        if (nativeId != null) resp.put("nativeId", nativeId);
         return ResponseEntity.ok(resp);
     }
 
     @GetMapping("/api/v1/sessions")
     public List<ControlRepository.SessionRecord> listSessions(
-            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestParam(required = false) String deviceId) {
-        ControlJwtService.Principal principal = jwtService.requireBearer(authorization);
-        return repository.listSessionsByOwner(principal.userId(), deviceId);
+        return repository.listSessionsByOwner(jwtService.requireBearer(auth).userId(), deviceId);
     }
 
     @GetMapping("/internal/v1/acl/check")
-    public Map<String, Object> checkAcl(
-            @RequestHeader(value = "X-Internal-Secret", required = false) String internalSecret,
-            @RequestParam String userId,
-            @RequestParam String channel) {
-        if (!constantTimeEquals(internalSecret, properties.getInternalSecret())) {
+    public Map<String, Object> checkAcl(@RequestHeader(value = "X-Internal-Secret", required = false) String secret,
+                                        @RequestParam String userId,
+                                        @RequestParam String channel) {
+        if (!constantTimeEquals(secret, properties.getInternalSecret())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "invalid internal secret");
         }
-        ChannelName channelName = ChannelName.parse(channel);
-        boolean allowed = aclService.isAllowed(userId, channelName);
-        return Map.of("userId", userId, "channel", channelName.value(), "allowed", allowed);
+        ChannelName ch = ChannelName.parse(channel);
+        return Map.of("userId", userId, "channel", ch.value(), "allowed", aclService.isAllowed(userId, ch));
     }
 
     private static boolean constantTimeEquals(String provided, String expected) {
-        if (provided == null || expected == null) {
-            return false;
-        }
-        return MessageDigest.isEqual(
-                provided.getBytes(StandardCharsets.UTF_8),
-                expected.getBytes(StandardCharsets.UTF_8));
+        return provided != null && expected != null
+                && MessageDigest.isEqual(provided.getBytes(StandardCharsets.UTF_8), expected.getBytes(StandardCharsets.UTF_8));
     }
+
+    private static String trimOrNull(String v) { return (v == null || v.isBlank()) ? null : v.trim(); }
+    private static String nonBlankOr(String v, String fallback) { String t = trimOrNull(v); return t != null ? t : fallback; }
 
     private String resolveOwner(ControlJwtService.Principal principal, String requestedOwner) {
         if (requestedOwner == null || requestedOwner.isBlank()) {

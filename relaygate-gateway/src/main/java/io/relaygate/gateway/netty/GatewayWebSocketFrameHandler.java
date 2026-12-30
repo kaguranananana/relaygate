@@ -11,36 +11,21 @@ import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.util.AttributeKey;
 import io.relaygate.gateway.auth.ChannelAccessAuthorizer;
 import io.relaygate.gateway.auth.JwtTokenService;
-import io.relaygate.gateway.core.AckTracker;
-import io.relaygate.gateway.core.ChannelAffinityExecutor;
-import io.relaygate.gateway.core.MessageBus;
-import io.relaygate.gateway.core.SubscriptionSessionService;
+import io.relaygate.gateway.core.*;
 import io.relaygate.gateway.metrics.GatewayMetrics;
-import io.relaygate.protocol.ChannelName;
-import io.relaygate.protocol.GatewayTransportException;
-import io.relaygate.protocol.TransportErrorCode;
-import io.relaygate.protocol.WSEnvelope;
-import io.relaygate.protocol.WSEnvelopeCodec;
-import io.relaygate.protocol.WSFrameType;
+import io.relaygate.protocol.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
+import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Per-connection Netty frame handler delegating IO-bound lifecycle work onto a per-connector
- * affinity executor so Netty EventLoops remain non-blocking while preserving strict per-connection FIFO order.
- */
+/** Non-blocking per-connection Netty frame handler delegating IO lifecycle tasks to a per-connector affinity stripe. */
 public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<TextWebSocketFrame> {
 
     private static final Logger log = LoggerFactory.getLogger(GatewayWebSocketFrameHandler.class);
+    private static final long REPLAY_TOTAL_BUDGET_MILLIS = 3_000L;
 
     static final AttributeKey<String> CONNECTOR_ID = AttributeKey.valueOf("rgConnectorId");
     static final AttributeKey<String> USER_ID = AttributeKey.valueOf("rgUserId");
@@ -63,32 +48,19 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
     private final double inboundRateLimitPerSecond;
     private final int inboundRateLimitBurst;
 
-    public GatewayWebSocketFrameHandler(ConnectionRegistry connectionRegistry,
-                                        SubscriptionSessionService sessionService,
-                                        AckTracker ackTracker,
-                                        MessageBus messageBus,
-                                        ChannelAffinityExecutor lifecycleExecutor,
-                                        WSEnvelopeCodec codec,
-                                        JwtTokenService jwtTokenService,
-                                        GatewayMetrics metrics,
-                                        boolean authRequired,
-                                        int maxMissedHeartbeats) {
+    public GatewayWebSocketFrameHandler(ConnectionRegistry connectionRegistry, SubscriptionSessionService sessionService,
+                                        AckTracker ackTracker, MessageBus messageBus, ChannelAffinityExecutor lifecycleExecutor,
+                                        WSEnvelopeCodec codec, JwtTokenService jwtTokenService, GatewayMetrics metrics,
+                                        boolean authRequired, int maxMissedHeartbeats) {
         this(connectionRegistry, sessionService, ackTracker, messageBus, lifecycleExecutor,
                 codec, jwtTokenService, metrics, authRequired, maxMissedHeartbeats, 0.0, 0);
     }
 
-    public GatewayWebSocketFrameHandler(ConnectionRegistry connectionRegistry,
-                                        SubscriptionSessionService sessionService,
-                                        AckTracker ackTracker,
-                                        MessageBus messageBus,
-                                        ChannelAffinityExecutor lifecycleExecutor,
-                                        WSEnvelopeCodec codec,
-                                        JwtTokenService jwtTokenService,
-                                        GatewayMetrics metrics,
-                                        boolean authRequired,
-                                        int maxMissedHeartbeats,
-                                        double inboundRateLimitPerSecond,
-                                        int inboundRateLimitBurst) {
+    public GatewayWebSocketFrameHandler(ConnectionRegistry connectionRegistry, SubscriptionSessionService sessionService,
+                                        AckTracker ackTracker, MessageBus messageBus, ChannelAffinityExecutor lifecycleExecutor,
+                                        WSEnvelopeCodec codec, JwtTokenService jwtTokenService, GatewayMetrics metrics,
+                                        boolean authRequired, int maxMissedHeartbeats,
+                                        double inboundRateLimitPerSecond, int inboundRateLimitBurst) {
         this.connectionRegistry = connectionRegistry;
         this.sessionService = sessionService;
         this.ackTracker = ackTracker;
@@ -105,18 +77,16 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
 
     @Override
     public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
-        if (evt instanceof WebSocketServerProtocolHandler.HandshakeComplete handshake) {
-            onHandshakeComplete(ctx.channel(), handshake);
-            return;
-        }
-        if (evt instanceof IdleStateEvent idle && idle.state() == IdleState.READER_IDLE) {
+        if (evt instanceof WebSocketServerProtocolHandler.HandshakeComplete hs) {
+            onHandshakeComplete(ctx.channel(), hs);
+        } else if (evt instanceof IdleStateEvent idle && idle.state() == IdleState.READER_IDLE) {
             onReaderIdle(ctx.channel());
-            return;
+        } else {
+            super.userEventTriggered(ctx, evt);
         }
-        super.userEventTriggered(ctx, evt);
     }
 
-    private void onHandshakeComplete(Channel channel, WebSocketServerProtocolHandler.HandshakeComplete handshake) {
+    private void onHandshakeComplete(Channel channel, WebSocketServerProtocolHandler.HandshakeComplete hs) {
         if (channel.pipeline().get(GatewayWebSocketChannelInitializer.HTTP_IDLE_HANDLER) != null) {
             channel.pipeline().remove(GatewayWebSocketChannelInitializer.HTTP_IDLE_HANDLER);
         }
@@ -127,16 +97,14 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
         if (inboundRateLimitPerSecond > 0.0 && inboundRateLimitBurst > 0) {
             channel.attr(RATE_LIMITER).set(new ConnectionTokenBucket(inboundRateLimitPerSecond, inboundRateLimitBurst));
         }
-
-        String queryToken = extractQueryToken(handshake.requestUri());
+        String queryToken = extractQueryToken(hs.requestUri());
         if (queryToken != null) {
             try {
-                JwtTokenService.Principal principal = jwtTokenService.verify(queryToken);
-                markAuthenticated(channel, connectorId, principal.userId(), principal.role());
+                JwtTokenService.Principal p = jwtTokenService.verify(queryToken);
+                markAuthenticated(channel, connectorId, p.userId(), p.role());
             } catch (GatewayTransportException e) {
-                sendError(channel, e.errorCode(), e.getMessage(), null);
+                sendError(channel, e.errorCode(), e.getMessage(), null, null);
                 channel.close();
-                return;
             }
         } else if (!authRequired) {
             markAuthenticated(channel, connectorId, "anonymous", "client");
@@ -146,171 +114,136 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
         }
     }
 
-    private void markAuthenticated(Channel channel, String connectorId, String userId, String role) {
-        channel.attr(USER_ID).set(userId);
-        channel.attr(USER_ROLE).set(role);
-        channel.attr(AUTHENTICATED).set(true);
-        connectionRegistry.addChannel(channel);
-        connectionRegistry.register(connectorId, channel);
+    private void markAuthenticated(Channel ch, String connId, String userId, String role) {
+        ch.attr(USER_ID).set(userId);
+        ch.attr(USER_ROLE).set(role);
+        ch.attr(AUTHENTICATED).set(true);
+        connectionRegistry.addChannel(ch);
+        connectionRegistry.register(connId, ch);
     }
 
-    private void onReaderIdle(Channel channel) {
-        int next = (channel.attr(MISSED_HEARTBEATS).get() == null ? 0 : channel.attr(MISSED_HEARTBEATS).get()) + 1;
+    private void onReaderIdle(Channel ch) {
+        int next = (ch.attr(MISSED_HEARTBEATS).get() == null ? 0 : ch.attr(MISSED_HEARTBEATS).get()) + 1;
         if (next >= maxMissedHeartbeats) {
-            log.info("heartbeat timeout, closing channel connectorId={} missed={}",
-                    channel.attr(CONNECTOR_ID).get(), next);
-            channel.close();
+            log.info("heartbeat timeout, closing channel connectorId={} missed={}", ch.attr(CONNECTOR_ID).get(), next);
+            ch.close();
             return;
         }
-        channel.attr(MISSED_HEARTBEATS).set(next);
+        ch.attr(MISSED_HEARTBEATS).set(next);
     }
 
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, TextWebSocketFrame frame) {
-        Channel channel = ctx.channel();
-        channel.attr(MISSED_HEARTBEATS).set(0);
+        Channel ch = ctx.channel();
+        ch.attr(MISSED_HEARTBEATS).set(0);
         metrics.recordInboundFrameSize(frame.content().readableBytes());
-
-        WSEnvelope envelope;
+        WSEnvelope env;
         try {
-            envelope = codec.decode(frame.text());
+            env = codec.decode(frame.text());
         } catch (GatewayTransportException e) {
-            sendError(channel, e.errorCode(), e.getMessage(), null);
+            sendError(ch, e.errorCode(), e.getMessage(), null, null);
             return;
         }
-        if (envelope.getFrameType() == WSFrameType.AUTH) {
-            handleAuth(channel, envelope);
+        if (env.getFrameType() == WSFrameType.AUTH) { handleAuth(ch, env); return; }
+        if (!Boolean.TRUE.equals(ch.attr(AUTHENTICATED).get())) {
+            sendError(ch, TransportErrorCode.UNAUTHORIZED, "authentication required before sending frames", null, null);
             return;
         }
-        if (!Boolean.TRUE.equals(channel.attr(AUTHENTICATED).get())) {
-            sendError(channel, TransportErrorCode.UNAUTHORIZED, "authentication required before sending frames", null);
-            return;
-        }
-        if (isRateLimitedFrameType(envelope.getFrameType())) {
-            ConnectionTokenBucket bucket = channel.attr(RATE_LIMITER).get();
+        if (env.getFrameType() == WSFrameType.DATA || env.getFrameType() == WSFrameType.SUBSCRIBE || env.getFrameType() == WSFrameType.UNSUBSCRIBE) {
+            ConnectionTokenBucket bucket = ch.attr(RATE_LIMITER).get();
             if (bucket != null && !bucket.tryAcquire()) {
                 metrics.incrementInboundRateLimited();
-                sendError(channel, TransportErrorCode.RATE_LIMITED,
-                        "inbound frame rate limit exceeded", envelope.getChannel(), envelope.getId());
+                sendError(ch, TransportErrorCode.RATE_LIMITED, "inbound frame rate limit exceeded", env.getChannel(), env.getId());
                 return;
             }
         }
-
         try {
-            switch (envelope.getFrameType()) {
-                case PING -> sendEnvelope(channel, WSEnvelope.builder(WSFrameType.PONG)
-                        .serverTimestamp(System.currentTimeMillis()).build(), "pong");
-                case SUBSCRIBE -> dispatchLifecycle(channel, envelope.getChannel(), () -> handleSubscribe(channel, envelope));
-                case UNSUBSCRIBE -> dispatchLifecycle(channel, envelope.getChannel(), () -> handleUnsubscribe(channel, envelope));
-                case DATA -> handleData(channel, envelope);
-                case ACK -> handleAck(channel, envelope);
-                default -> sendError(channel, TransportErrorCode.INVALID_FRAME,
-                        "unsupported inbound frameType: " + envelope.getFrameType(), envelope.getChannel());
+            switch (env.getFrameType()) {
+                case PING -> sendEnvelope(ch, WSEnvelope.builder(WSFrameType.PONG).serverTimestamp(System.currentTimeMillis()).build(), "pong");
+                case SUBSCRIBE -> dispatchLifecycle(ch, env.getChannel(), () -> handleSubscribe(ch, env));
+                case UNSUBSCRIBE -> dispatchLifecycle(ch, env.getChannel(), () -> handleUnsubscribe(ch, env));
+                case DATA -> handleData(ch, env);
+                case ACK -> {
+                    if (env.getAckId() == null || env.getAckId().isBlank()) throw GatewayTransportException.invalidFrame("ACK frame requires ackId");
+                    ackTracker.acknowledge(env.getAckId(), ch.attr(CONNECTOR_ID).get());
+                }
+                default -> sendError(ch, TransportErrorCode.INVALID_FRAME, "unsupported inbound frameType: " + env.getFrameType(), env.getChannel(), null);
             }
         } catch (GatewayTransportException e) {
-            sendError(channel, e.errorCode(), e.getMessage(), e.channel() != null ? e.channel() : envelope.getChannel());
+            sendError(ch, e.errorCode(), e.getMessage(), e.channel() != null ? e.channel() : env.getChannel(), null);
         } catch (Exception e) {
-            log.error("unexpected error handling frame connectorId={} frameType={}",
-                    channel.attr(CONNECTOR_ID).get(), envelope.getFrameType(), e);
-            sendError(channel, TransportErrorCode.INTERNAL_ERROR, "internal gateway error", envelope.getChannel());
+            log.error("unexpected error handling frame connectorId={} frameType={}", ch.attr(CONNECTOR_ID).get(), env.getFrameType(), e);
+            sendError(ch, TransportErrorCode.INTERNAL_ERROR, "internal gateway error", env.getChannel(), null);
         }
     }
 
-    private void dispatchLifecycle(Channel channel, String targetChannel, Runnable action) {
-        String connectorId = channel.attr(CONNECTOR_ID).get();
-        lifecycleExecutor.execute(connectorId, () -> {
-            try {
-                action.run();
-            } catch (GatewayTransportException e) {
-                sendError(channel, e.errorCode(), e.getMessage(), e.channel() != null ? e.channel() : targetChannel);
-            } catch (Exception e) {
-                log.error("lifecycle task failed connectorId={} channel={}", connectorId, targetChannel, e);
-                sendError(channel, TransportErrorCode.INTERNAL_ERROR, "internal gateway error", targetChannel);
+    private void dispatchLifecycle(Channel ch, String targetChannel, Runnable action) {
+        String connId = ch.attr(CONNECTOR_ID).get();
+        lifecycleExecutor.execute(connId, () -> {
+            try { action.run(); }
+            catch (GatewayTransportException e) { sendError(ch, e.errorCode(), e.getMessage(), e.channel() != null ? e.channel() : targetChannel, null); }
+            catch (Exception e) {
+                log.error("lifecycle task failed connectorId={} channel={}", connId, targetChannel, e);
+                sendError(ch, TransportErrorCode.INTERNAL_ERROR, "internal gateway error", targetChannel, null);
             }
         });
     }
 
-    private void handleAuth(Channel channel, WSEnvelope envelope) {
-        String token = (envelope.getPayload() instanceof Map<?, ?> map && map.get("token") != null)
-                ? String.valueOf(map.get("token")) : null;
+    private void handleAuth(Channel ch, WSEnvelope env) {
+        String token = (env.getPayload() instanceof Map<?, ?> m && m.get("token") != null) ? String.valueOf(m.get("token")) : null;
         try {
-            JwtTokenService.Principal principal = jwtTokenService.verify(token);
-            String connectorId = channel.attr(CONNECTOR_ID).get();
-            markAuthenticated(channel, connectorId, principal.userId(), principal.role());
-            sendEnvelope(channel, WSEnvelope.builder(WSFrameType.AUTH_OK)
-                    .serverTimestamp(System.currentTimeMillis())
-                    .payload(Map.of("connectorId", connectorId, "userId", principal.userId(), "role", principal.role()))
-                    .build(), "auth_ok");
+            JwtTokenService.Principal p = jwtTokenService.verify(token);
+            String connId = ch.attr(CONNECTOR_ID).get();
+            markAuthenticated(ch, connId, p.userId(), p.role());
+            sendEnvelope(ch, WSEnvelope.builder(WSFrameType.AUTH_OK).serverTimestamp(System.currentTimeMillis())
+                    .payload(Map.of("connectorId", connId, "userId", p.userId(), "role", p.role())).build(), "auth_ok");
         } catch (GatewayTransportException e) {
-            sendError(channel, e.errorCode(), e.getMessage(), null);
-            channel.close();
+            sendError(ch, e.errorCode(), e.getMessage(), null, null);
+            ch.close();
         }
     }
 
-    private static final long REPLAY_TOTAL_BUDGET_MILLIS = 3_000L;
-
-    private void handleSubscribe(Channel channel, WSEnvelope envelope) {
-        ChannelName channelName = ChannelName.parse(envelope.getChannel());
-        long latestSeq = sessionService.subscribe(channel.attr(CONNECTOR_ID).get(),
-                channel.attr(USER_ID).get(), channel.attr(USER_ROLE).get(), channelName);
-        sendEnvelope(channel, WSEnvelope.builder(WSFrameType.SUBSCRIBED)
-                .channel(channelName).seq(latestSeq).serverTimestamp(System.currentTimeMillis()).build(), "subscribed");
-
-        Long lastSeq = envelope.getLastSeq();
+    private void handleSubscribe(Channel ch, WSEnvelope env) {
+        ChannelName name = ChannelName.parse(env.getChannel());
+        long latestSeq = sessionService.subscribe(ch.attr(CONNECTOR_ID).get(), ch.attr(USER_ID).get(), ch.attr(USER_ROLE).get(), name);
+        sendEnvelope(ch, WSEnvelope.builder(WSFrameType.SUBSCRIBED).channel(name).seq(latestSeq).serverTimestamp(System.currentTimeMillis()).build(), "subscribed");
+        Long lastSeq = env.getLastSeq();
         if (lastSeq != null && lastSeq >= 0L) {
-            long replayDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REPLAY_TOTAL_BUDGET_MILLIS);
-            for (WSEnvelope frame : sessionService.buildReplayFrames(channelName, lastSeq)) {
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REPLAY_TOTAL_BUDGET_MILLIS);
+            for (WSEnvelope frame : sessionService.buildReplayFrames(name, lastSeq)) {
                 String purpose = frame.getFrameType() == WSFrameType.CAUGHT_UP ? "caught_up" : "replay";
-                if (!ChannelWriteSupport.writeWithBackpressureDeadline(
-                        channel, new TextWebSocketFrame(codec.encode(frame)), purpose, replayDeadlineNanos)) {
-                    log.warn("aborting stalled replay and closing channel connectorId={} channel={}",
-                            channel.attr(CONNECTOR_ID).get(), channelName.value());
-                    channel.close();
+                if (!ChannelWriteSupport.writeWithBackpressureDeadline(ch, codec.encode(frame), purpose, deadline)) {
+                    log.warn("aborting stalled replay and closing channel connectorId={} channel={}", ch.attr(CONNECTOR_ID).get(), name.value());
+                    ch.close();
                     return;
                 }
             }
         }
     }
 
-    private void handleUnsubscribe(Channel channel, WSEnvelope envelope) {
-        ChannelName channelName = ChannelName.parse(envelope.getChannel());
-        sessionService.unsubscribe(channel.attr(CONNECTOR_ID).get(), channelName);
-        sendEnvelope(channel, WSEnvelope.builder(WSFrameType.UNSUBSCRIBED)
-                .channel(channelName).serverTimestamp(System.currentTimeMillis()).build(), "unsubscribed");
+    private void handleUnsubscribe(Channel ch, WSEnvelope env) {
+        ChannelName name = ChannelName.parse(env.getChannel());
+        sessionService.unsubscribe(ch.attr(CONNECTOR_ID).get(), name);
+        sendEnvelope(ch, WSEnvelope.builder(WSFrameType.UNSUBSCRIBED).channel(name).serverTimestamp(System.currentTimeMillis()).build(), "unsubscribed");
     }
 
-    private void handleData(Channel channel, WSEnvelope envelope) {
-        ChannelName channelName = ChannelName.parse(envelope.getChannel());
-        if (envelope.getId() == null || envelope.getId().isBlank()) {
-            envelope.setId("msg-" + UUID.randomUUID());
-        }
-        String connectorId = channel.attr(CONNECTOR_ID).get();
-        String userId = channel.attr(USER_ID).get();
-        String role = channel.attr(USER_ROLE).get();
-        envelope.setSenderId(connectorId);
-        envelope.setServerTimestamp(System.currentTimeMillis());
-
-        AtomicInteger pending = channel.attr(PENDING_DATA_TASKS).get();
+    private void handleData(Channel ch, WSEnvelope env) {
+        ChannelName name = ChannelName.parse(env.getChannel());
+        if (env.getId() == null || env.getId().isBlank()) env.setId("msg-" + UUID.randomUUID());
+        String userId = ch.attr(USER_ID).get(), role = ch.attr(USER_ROLE).get();
+        env.setSenderId(ch.attr(CONNECTOR_ID).get());
+        env.setServerTimestamp(System.currentTimeMillis());
+        AtomicInteger pending = ch.attr(PENDING_DATA_TASKS).get();
         if (pending.get() == 0) {
-            ChannelAccessAuthorizer.LocalDecision local = sessionService.checkPublishAuthLocally(userId, role, channelName);
-            if (local == ChannelAccessAuthorizer.LocalDecision.ALLOWED) {
-                publishWithFeedback(channel, envelope);
-                return;
-            }
-            if (local == ChannelAccessAuthorizer.LocalDecision.DENIED) {
-                throw GatewayTransportException.unauthorized("access denied for channel " + channelName.value());
-            }
+            ChannelAccessAuthorizer.LocalDecision local = sessionService.checkPublishAuthLocally(userId, role, name);
+            if (local == ChannelAccessAuthorizer.LocalDecision.ALLOWED) { publishWithFeedback(ch, env); return; }
+            if (local == ChannelAccessAuthorizer.LocalDecision.DENIED) throw GatewayTransportException.unauthorized("access denied for channel " + name.value());
         }
-        // Cold ACL miss OR earlier frame still queued on lifecycle stripe -> preserve strict FIFO order off EventLoop.
         pending.incrementAndGet();
         try {
-            dispatchLifecycle(channel, channelName.value(), () -> {
-                try {
-                    sessionService.authorizePublish(userId, role, channelName);
-                    publishWithFeedback(channel, envelope);
-                } finally {
-                    pending.decrementAndGet();
-                }
+            dispatchLifecycle(ch, name.value(), () -> {
+                try { sessionService.authorizePublish(userId, role, name); publishWithFeedback(ch, env); }
+                finally { pending.decrementAndGet(); }
             });
         } catch (RuntimeException rejected) {
             pending.decrementAndGet();
@@ -318,92 +251,51 @@ public class GatewayWebSocketFrameHandler extends SimpleChannelInboundHandler<Te
         }
     }
 
-    private void publishWithFeedback(Channel channel, WSEnvelope envelope) {
-        CompletableFuture<Void> future = messageBus.publish(envelope);
-        if (future == null) {
-            return;
-        }
+    private void publishWithFeedback(Channel ch, WSEnvelope env) {
+        CompletableFuture<Void> future = messageBus.publish(env);
+        if (future == null) return;
         future.whenComplete((ignored, ex) -> {
             if (ex != null) {
                 Throwable cause = (ex instanceof CompletionException && ex.getCause() != null) ? ex.getCause() : ex;
-                TransportErrorCode code;
-                String message;
-                if (cause instanceof GatewayTransportException gte) {
-                    code = gte.errorCode();
-                    message = gte.getMessage();
-                } else if (cause instanceof RejectedExecutionException) {
-                    code = TransportErrorCode.RATE_LIMITED;
-                    message = "gateway publish queue saturated";
-                } else {
-                    code = TransportErrorCode.INTERNAL_ERROR;
-                    message = "failed to publish frame to message bus";
-                }
-                sendError(channel, code, message, envelope.getChannel(), envelope.getId());
+                TransportErrorCode code = cause instanceof GatewayTransportException gte ? gte.errorCode()
+                        : (cause instanceof RejectedExecutionException ? TransportErrorCode.RATE_LIMITED : TransportErrorCode.INTERNAL_ERROR);
+                String msg = cause instanceof GatewayTransportException ? cause.getMessage()
+                        : (cause instanceof RejectedExecutionException ? "gateway publish queue saturated" : "failed to publish frame to message bus");
+                sendError(ch, code, msg, env.getChannel(), env.getId());
                 return;
             }
-            if (envelope.isAckRequired() && envelope.getId() != null) {
-                sendEnvelope(channel, WSEnvelope.builder(WSFrameType.ACK)
-                        .ackId(envelope.getId())
-                        .channel(envelope.getChannel())
-                        .serverTimestamp(System.currentTimeMillis())
-                        .build(), "publish_ack");
+            if (env.isAckRequired() && env.getId() != null) {
+                sendEnvelope(ch, WSEnvelope.builder(WSFrameType.ACK).ackId(env.getId()).channel(env.getChannel())
+                        .serverTimestamp(System.currentTimeMillis()).build(), "publish_ack");
             }
         });
     }
 
-    private void handleAck(Channel channel, WSEnvelope envelope) {
-        if (envelope.getAckId() == null || envelope.getAckId().isBlank()) {
-            throw GatewayTransportException.invalidFrame("ACK frame requires ackId");
-        }
-        ackTracker.acknowledge(envelope.getAckId(), channel.attr(CONNECTOR_ID).get());
-    }
-
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-        String connectorId = ctx.channel().attr(CONNECTOR_ID).get();
-        if (connectorId != null) {
-            lifecycleExecutor.execute(connectorId, () -> sessionService.onDisconnect(connectorId));
-        }
+        String connId = ctx.channel().attr(CONNECTOR_ID).get();
+        if (connId != null) lifecycleExecutor.execute(connId, () -> sessionService.onDisconnect(connId));
         super.channelInactive(ctx);
     }
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-        log.warn("ws pipeline exception connectorId={} cause={}",
-                ctx.channel().attr(CONNECTOR_ID).get(), cause.getMessage());
+        log.warn("ws pipeline exception connectorId={} cause={}", ctx.channel().attr(CONNECTOR_ID).get(), cause.getMessage());
         ctx.close();
     }
 
-    private void sendEnvelope(Channel channel, WSEnvelope envelope, String purpose) {
-        ChannelWriteSupport.writeIfWritable(channel, new TextWebSocketFrame(codec.encode(envelope)), purpose);
+    private void sendEnvelope(Channel ch, WSEnvelope env, String purpose) {
+        ChannelWriteSupport.writeIfWritable(ch, codec.encode(env), purpose);
     }
 
-    private void sendError(Channel channel, TransportErrorCode code, String message, String targetChannel) {
-        sendError(channel, code, message, targetChannel, null);
-    }
-
-    private void sendError(Channel channel, TransportErrorCode code, String message, String targetChannel, String ackId) {
-        sendEnvelope(channel, WSEnvelope.builder(WSFrameType.ERROR)
-                .ackId(ackId)
-                .channel(targetChannel)
-                .serverTimestamp(System.currentTimeMillis())
-                .payload(Map.of("code", code.code(), "message", message))
-                .build(), "error");
-    }
-
-    private static boolean isRateLimitedFrameType(WSFrameType type) {
-        return type == WSFrameType.DATA || type == WSFrameType.SUBSCRIBE || type == WSFrameType.UNSUBSCRIBE;
+    private void sendError(Channel ch, TransportErrorCode code, String msg, String targetCh, String ackId) {
+        sendEnvelope(ch, WSEnvelope.builder(WSFrameType.ERROR).ackId(ackId).channel(targetCh)
+                .serverTimestamp(System.currentTimeMillis()).payload(Map.of("code", code.code(), "message", msg)).build(), "error");
     }
 
     private static String extractQueryToken(String uri) {
-        if (uri == null || !uri.contains("?")) {
-            return null;
-        }
+        if (uri == null || !uri.contains("?")) return null;
         List<String> values = new QueryStringDecoder(uri).parameters().get("token");
-        if (values == null || values.isEmpty()) {
-            return null;
-        }
-        String token = values.get(0);
-        return token == null || token.isBlank() ? null : token;
+        return (values == null || values.isEmpty() || values.get(0) == null || values.get(0).isBlank()) ? null : values.get(0);
     }
 }

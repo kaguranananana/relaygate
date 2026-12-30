@@ -4,37 +4,19 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.relaygate.protocol.ChannelName;
 
-import java.io.File;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.*;
 
-/**
- * Managed {@code agy acp --stdio --disable-telemetry} adapter (Antigravity ACP v1).
- *
- * <p>Never passes {@code --dangerously-skip-permissions} and never attaches existing desktop
- * conversations.</p>
- */
+/** Managed {@code agy acp --stdio --disable-telemetry} adapter (Antigravity ACP v1). */
 public class AntigravityAcpAdapter implements AgentAdapter {
 
-    private static final Set<String> CAPABILITIES = Set.of(
-            "new_session",
-            "resume_session",
-            "prompt",
-            "interrupt",
-            "approval"
-    );
-
-    private static final Map<String, Object> BOUNDARIES = Map.of(
-            "attachDesktopActive", false,
-            "steer", false,
-            "autoApprove", false,
-            "note", "Managed independent ACP sessions only; --dangerously-skip-permissions is never used."
-    );
+    private static final Set<String> CAPABILITIES = Set.of("new_session", "resume_session", "prompt", "interrupt", "approval");
+    private static final Map<String, Object> BOUNDARIES = Map.of("attachDesktopActive", false, "steer", false, "autoApprove", false,
+            "note", "Managed independent ACP sessions only; --dangerously-skip-permissions is never used.");
 
     private final File workDir;
     private final String agyBinary;
@@ -45,24 +27,13 @@ public class AntigravityAcpAdapter implements AgentAdapter {
     private volatile long cachedModelsAtMs = 0L;
 
     private static final class SessionState {
-        final ChannelName channel;
-        final JsonRpcStdioClient client;
-        final String sessionId;
-        final String cwd;
-        volatile String activeModel;
-        volatile String activeRunId;
-        volatile String activeCorrelationId;
+        final ChannelName channel; final JsonRpcStdioClient client; final String sessionId, cwd;
+        volatile String activeModel, activeRunId, activeCorrelationId;
         volatile long activeRequestedAtMs;
         volatile boolean firstDeltaSent;
         volatile EventSink sink;
         final AtomicBoolean closed = new AtomicBoolean(false);
-
-        SessionState(ChannelName channel, JsonRpcStdioClient client, String sessionId, String cwd) {
-            this.channel = channel;
-            this.client = client;
-            this.sessionId = sessionId;
-            this.cwd = cwd;
-        }
+        SessionState(ChannelName ch, JsonRpcStdioClient c, String sid, String cwd) { channel = ch; client = c; sessionId = sid; this.cwd = cwd; }
     }
 
     public AntigravityAcpAdapter(File workDir, ObjectMapper mapper, ApprovalRegistry approvalRegistry) {
@@ -70,469 +41,235 @@ public class AntigravityAcpAdapter implements AgentAdapter {
     }
 
     public AntigravityAcpAdapter(File workDir, String agyBinary, ObjectMapper mapper, ApprovalRegistry approvalRegistry) {
-        this.workDir = workDir;
-        this.agyBinary = agyBinary;
-        this.mapper = mapper;
-        this.approvalRegistry = approvalRegistry;
+        this.workDir = workDir; this.agyBinary = agyBinary; this.mapper = mapper; this.approvalRegistry = approvalRegistry;
     }
 
-    @Override
-    public String engine() {
-        return "antigravity";
-    }
-
-    @Override
-    public Set<String> capabilities() {
-        return CAPABILITIES;
-    }
-
-    @Override
-    public Map<String, Object> boundaries() {
-        return BOUNDARIES;
-    }
+    @Override public String engine() { return "antigravity"; }
+    @Override public Set<String> capabilities() { return CAPABILITIES; }
+    @Override public Map<String, Object> boundaries() { return BOUNDARIES; }
 
     @Override
     public List<Map<String, Object>> listModels() {
         long now = System.currentTimeMillis();
-        if (!cachedModels.isEmpty() && now - cachedModelsAtMs < 300_000L) {
-            return cachedModels;
-        }
+        if (!cachedModels.isEmpty() && now - cachedModelsAtMs < 300_000L) return cachedModels;
         try {
-            Process proc = new ProcessBuilder(agyBinary, "models")
-                    .directory(workDir)
-                    .redirectErrorStream(true)
-                    .start();
+            Process proc = new ProcessBuilder(agyBinary, "models").directory(workDir).redirectErrorStream(true).start();
             StringBuilder raw = new StringBuilder();
-            try (java.io.BufferedReader br = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(proc.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = br.readLine()) != null) {
-                    raw.append(line).append('\n');
-                }
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                String line; while ((line = br.readLine()) != null) raw.append(line).append('\n');
             }
-            proc.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
-            proc.destroyForcibly();
+            proc.waitFor(10, TimeUnit.SECONDS); proc.destroyForcibly();
             List<Map<String, Object>> out = parseAgyModelsOutput(raw.toString());
-            if (!out.isEmpty()) {
-                cachedModels = List.copyOf(out);
-                cachedModelsAtMs = now;
-            }
-            return cachedModels;
-        } catch (Exception e) {
-            return cachedModels;
-        }
+            if (!out.isEmpty()) { cachedModels = List.copyOf(out); cachedModelsAtMs = now; }
+        } catch (Exception ignored) {}
+        return cachedModels;
     }
 
     static List<Map<String, Object>> parseAgyModelsOutput(String rawOutput) {
-        if (rawOutput == null || rawOutput.isBlank()) {
-            return List.of();
-        }
-        java.util.regex.Pattern ansi = java.util.regex.Pattern.compile("\\u001B\\[[;\\d]*[ -/]*[@-~]");
-        java.util.regex.Pattern rowPattern = java.util.regex.Pattern.compile("^([A-Za-z0-9._-]+)(?:\\t|\\s{2,})(.+)$");
-        java.util.regex.Pattern effortSuffix = java.util.regex.Pattern.compile("^(.*?)\\s*\\((Low|Medium|High|XHigh|Max)\\)\\s*$",
-                java.util.regex.Pattern.CASE_INSENSITIVE);
-        List<String> effortOrder = List.of("low", "medium", "high", "xhigh", "max");
-
-        final class Group {
-            final String baseName;
-            final Map<String, String> effortToModelId = new LinkedHashMap<>();
-            String standaloneId;
-            Group(String baseName) {
-                this.baseName = baseName;
-            }
-        }
-        Map<String, Group> groups = new LinkedHashMap<>();
-
-        String cleaned = ansi.matcher(rawOutput).replaceAll("");
+        if (rawOutput == null || rawOutput.isBlank()) return List.of();
+        Pattern row = Pattern.compile("^([A-Za-z0-9._-]+)(?:\\t|\\s{2,})(.+)$");
+        Pattern effortSuffix = Pattern.compile("^(.*?)\\s*\\((Low|Medium|High|XHigh|Max)\\)\\s*$", Pattern.CASE_INSENSITIVE);
+        List<String> order = List.of("low", "medium", "high", "xhigh", "max");
+        record GroupHolder(String baseName, Map<String, String> map, String[] standalone) {}
+        Map<String, GroupHolder> groups = new LinkedHashMap<>();
+        String cleaned = rawOutput.replaceAll("\\u001B\\[[;\\d]*[ -/]*[@-~]", "");
         for (String line : cleaned.split("\\R")) {
-            // Strip spinner carriage-return prefixes if present
-            int cr = line.lastIndexOf('\r');
-            String trimmed = (cr >= 0 ? line.substring(cr + 1) : line).trim();
-            if (trimmed.isEmpty() || trimmed.toLowerCase(java.util.Locale.ROOT).startsWith("fetching")) {
-                continue;
-            }
-            java.util.regex.Matcher m = rowPattern.matcher(trimmed);
-            if (!m.matches()) {
-                continue;
-            }
-            String id = m.group(1).trim();
-            String displayName = m.group(2).trim();
-            java.util.regex.Matcher em = effortSuffix.matcher(displayName);
+            String trimmed = line.substring(line.lastIndexOf('\r') + 1).trim();
+            if (trimmed.isEmpty() || trimmed.toLowerCase(Locale.ROOT).startsWith("fetching")) continue;
+            Matcher m = row.matcher(trimmed);
+            if (!m.matches()) continue;
+            String id = m.group(1).trim(), name = m.group(2).trim();
+            Matcher em = effortSuffix.matcher(name);
             if (em.matches()) {
-                String baseName = em.group(1).trim();
-                String effort = em.group(2).trim().toLowerCase(java.util.Locale.ROOT);
-                Group g = groups.computeIfAbsent(baseName, Group::new);
-                g.effortToModelId.put(effort, id);
+                groups.computeIfAbsent(em.group(1).trim(), k -> new GroupHolder(k, new LinkedHashMap<>(), new String[1]))
+                        .map().put(em.group(2).trim().toLowerCase(Locale.ROOT), id);
             } else {
-                Group g = groups.computeIfAbsent(displayName, Group::new);
-                g.standaloneId = id;
+                groups.computeIfAbsent(name, k -> new GroupHolder(k, new LinkedHashMap<>(), new String[1])).standalone()[0] = id;
             }
         }
-
-        List<Map<String, Object>> out = new java.util.ArrayList<>();
-        for (Group g : groups.values()) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (GroupHolder g : groups.values()) {
             Map<String, Object> entry = new LinkedHashMap<>();
-            if (!g.effortToModelId.isEmpty()) {
-                List<String> sortedEfforts = new java.util.ArrayList<>();
-                for (String e : effortOrder) {
-                    if (g.effortToModelId.containsKey(e)) {
-                        sortedEfforts.add(e);
-                    }
-                }
-                for (String e : g.effortToModelId.keySet()) {
-                    if (!sortedEfforts.contains(e)) {
-                        sortedEfforts.add(e);
-                    }
-                }
-                String defaultEffort = sortedEfforts.contains("medium") ? "medium"
-                        : (sortedEfforts.contains("high") ? "high" : sortedEfforts.get(0));
-                String defaultModelId = g.effortToModelId.get(defaultEffort);
-                entry.put("id", defaultModelId);
-                entry.put("name", g.baseName);
-                entry.put("efforts", List.copyOf(sortedEfforts));
-                entry.put("defaultEffort", defaultEffort);
-                entry.put("effortModelMap", Map.copyOf(g.effortToModelId));
-            } else if (g.standaloneId != null) {
-                entry.put("id", g.standaloneId);
-                entry.put("name", g.baseName);
-                entry.put("efforts", List.of());
-            } else {
-                continue;
-            }
+            if (!g.map().isEmpty()) {
+                List<String> sorted = new ArrayList<>();
+                order.stream().filter(g.map()::containsKey).forEach(sorted::add);
+                g.map().keySet().stream().filter(e -> !sorted.contains(e)).forEach(sorted::add);
+                String def = sorted.contains("medium") ? "medium" : (sorted.contains("high") ? "high" : sorted.get(0));
+                entry.put("id", g.map().get(def)); entry.put("name", g.baseName()); entry.put("efforts", List.copyOf(sorted));
+                entry.put("defaultEffort", def); entry.put("effortModelMap", Map.copyOf(g.map()));
+            } else if (g.standalone()[0] != null) {
+                entry.put("id", g.standalone()[0]); entry.put("name", g.baseName()); entry.put("efforts", List.of());
+            } else continue;
             out.add(entry);
         }
         return out;
     }
 
     @Override
-    public void startTurn(TurnRequest request, EventSink sink) {
+    public void startTurn(TurnRequest req, EventSink sink) {
         try {
-            SessionState state = getOrCreateSession(request, sink);
-            state.sink = sink;
-            state.activeRunId = request.runId();
-            state.activeCorrelationId = request.correlationId();
-            state.activeRequestedAtMs = request.requestedAtMs();
-            state.firstDeltaSent = false;
-
-            sink.emit(request.sessionChannel(), "start-" + request.runId(),
-                    orderedMap("type", "start", "engine", engine(), "runId", request.runId(),
-                            "threadId", state.sessionId, "command", request.content()),
-                    Map.of("engine", engine(), "runId", request.runId(),
-                            "correlationId", request.correlationId(),
-                            "requestAtMs", request.requestedAtMs()));
-
-            String resolvedModel = resolveModelId(request.model(), request.reasoningEffort());
-            if (resolvedModel != null && !resolvedModel.isBlank()
-                    && !resolvedModel.equals(state.activeModel)) {
+            SessionState s = getOrCreateSession(req, sink);
+            s.sink = sink; s.activeRunId = req.runId(); s.activeCorrelationId = req.correlationId();
+            s.activeRequestedAtMs = req.requestedAtMs(); s.firstDeltaSent = false;
+            sink.emit(req.sessionChannel(), "start-" + req.runId(),
+                    orderedMap("type", "start", "engine", engine(), "runId", req.runId(), "threadId", s.sessionId, "command", req.content()),
+                    Map.of("engine", engine(), "runId", req.runId(), "correlationId", req.correlationId(), "requestAtMs", req.requestedAtMs()));
+            String resolvedModel = resolveModelId(req.model(), req.reasoningEffort());
+            if (resolvedModel != null && !resolvedModel.isBlank() && !resolvedModel.equals(s.activeModel)) {
                 try {
-                    state.client.requestSync("session/set_model", Map.of(
-                            "sessionId", state.sessionId,
-                            "modelId", resolvedModel
-                    ), 10);
-                    state.activeModel = resolvedModel;
+                    s.client.requestSync("session/set_model", Map.of("sessionId", s.sessionId, "modelId", resolvedModel), 10);
+                    s.activeModel = resolvedModel;
                 } catch (Exception modelErr) {
-                    sink.emit(request.sessionChannel(), "err-" + UUID.randomUUID(),
-                            orderedMap("type", "error", "engine", engine(), "runId", request.runId(),
-                                    "message", "failed to switch model to " + resolvedModel + ": " + modelErr.getMessage()),
-                            Map.of("engine", engine(), "runId", request.runId(), "correlationId", request.correlationId()));
+                    sink.emit(req.sessionChannel(), "err-" + UUID.randomUUID(),
+                            orderedMap("type", "error", "engine", engine(), "runId", req.runId(), "message", "failed to switch model to " + resolvedModel + ": " + modelErr.getMessage()),
+                            Map.of("engine", engine(), "runId", req.runId(), "correlationId", req.correlationId()));
                     return;
                 }
             }
-
-            JsonNode result = state.client.requestSync("session/prompt", Map.of(
-                    "sessionId", state.sessionId,
-                    "prompt", List.of(Map.of("type", "text", "text", request.content()))
-            ), 120);
+            JsonNode result = s.client.requestSync("session/prompt", Map.of("sessionId", s.sessionId, "prompt", List.of(Map.of("type", "text", "text", req.content()))), 120);
             String stopReason = result == null ? "end_turn" : result.path("stopReason").asText("end_turn");
-            int exitCode = "cancelled".equalsIgnoreCase(stopReason) ? 130 : 0;
-            sink.emit(request.sessionChannel(), "done-" + request.runId(),
-                    orderedMap("type", "exit", "engine", engine(), "runId", request.runId(),
-                            "status", stopReason, "exitCode", exitCode, "threadId", state.sessionId),
-                    Map.of("engine", engine(), "runId", request.runId(),
-                            "correlationId", request.correlationId(),
-                            "completedAtMs", System.currentTimeMillis()));
+            sink.emit(req.sessionChannel(), "done-" + req.runId(),
+                    orderedMap("type", "exit", "engine", engine(), "runId", req.runId(), "status", stopReason,
+                            "exitCode", "cancelled".equalsIgnoreCase(stopReason) ? 130 : 0, "threadId", s.sessionId),
+                    Map.of("engine", engine(), "runId", req.runId(), "correlationId", req.correlationId(), "completedAtMs", System.currentTimeMillis()));
         } catch (Exception e) {
-            sink.emit(request.sessionChannel(), "err-" + UUID.randomUUID(),
-                    orderedMap("type", "error", "engine", engine(), "runId", request.runId(),
-                            "message", String.valueOf(e.getMessage())),
-                    Map.of("engine", engine(), "runId", request.runId(), "correlationId", request.correlationId()));
+            sink.emit(req.sessionChannel(), "err-" + UUID.randomUUID(),
+                    orderedMap("type", "error", "engine", engine(), "runId", req.runId(), "message", String.valueOf(e.getMessage())),
+                    Map.of("engine", engine(), "runId", req.runId(), "correlationId", req.correlationId()));
         }
     }
 
     @Override
-    public void interrupt(ChannelName sessionChannel, String runId) {
-        SessionState state = sessions.get(sessionChannel.value());
-        if (state == null || !state.client.isAlive()) {
-            return;
-        }
-        try {
-            state.client.notify("session/cancel", Map.of("sessionId", state.sessionId));
-        } catch (Exception ignored) {
-        }
+    public void interrupt(ChannelName ch, String runId) {
+        SessionState s = sessions.get(ch.value());
+        if (s != null && s.client.isAlive()) { try { s.client.notify("session/cancel", Map.of("sessionId", s.sessionId)); } catch (Exception ignored) {} }
     }
 
     @Override
     public boolean sendApprovalDecision(ApprovalRegistry.PendingApproval approval, String decision) {
-        SessionState state = sessions.get(approval.sessionChannel());
-        if (state == null || !state.client.isAlive()) {
-            return false;
-        }
-        String outcome = switch (decision == null ? "" : decision.toLowerCase()) {
-            case "accept", "approve", "allow" -> "selected";
-            default -> "cancelled";
-        };
-        try {
-            Object optionId = approval.details().get("allowOptionId");
-            Map<String, Object> result = "selected".equals(outcome) && optionId != null
-                    ? Map.of("outcome", Map.of("outcome", "selected", "optionId", optionId))
-                    : Map.of("outcome", Map.of("outcome", "cancelled"));
-            state.client.respond(approval.rpcRequestId(), result);
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
+        SessionState s = sessions.get(approval.sessionChannel());
+        if (s == null || !s.client.isAlive()) return false;
+        boolean allow = Set.of("accept", "approve", "allow").contains(decision == null ? "" : decision.toLowerCase());
+        Object optId = approval.details().get("allowOptionId");
+        Map<String, Object> result = (allow && optId != null)
+                ? Map.of("outcome", Map.of("outcome", "selected", "optionId", optId))
+                : Map.of("outcome", Map.of("outcome", "cancelled"));
+        try { s.client.respond(approval.rpcRequestId(), result); return true; } catch (Exception e) { return false; }
     }
 
     @Override
-    public void closeSession(ChannelName sessionChannel) {
-        SessionState removed = sessions.remove(sessionChannel.value());
-        approvalRegistry.cancelBySession(sessionChannel.value());
-        if (removed != null && removed.closed.compareAndSet(false, true)) {
-            removed.client.close();
-        }
+    public void closeSession(ChannelName ch) {
+        SessionState removed = sessions.remove(ch.value());
+        approvalRegistry.cancelBySession(ch.value());
+        if (removed != null && removed.closed.compareAndSet(false, true)) removed.client.close();
     }
 
-    @Override
-    public void close() {
-        for (String key : List.copyOf(sessions.keySet())) {
-            closeSession(ChannelName.parse(key));
-        }
-    }
+    @Override public void close() { List.copyOf(sessions.keySet()).forEach(k -> closeSession(ChannelName.parse(k))); }
 
-    @SuppressWarnings("unchecked")
     String resolveModelId(String requestedModel, String requestedEffort) {
-        if (requestedModel == null || requestedModel.isBlank()) {
-            return null;
-        }
+        if (requestedModel == null || requestedModel.isBlank()) return null;
         String trimmed = requestedModel.trim();
-        if (requestedEffort == null || requestedEffort.isBlank()) {
-            return trimmed;
-        }
-        String eff = requestedEffort.trim().toLowerCase(java.util.Locale.ROOT);
+        if (requestedEffort == null || requestedEffort.isBlank()) return trimmed;
+        String eff = requestedEffort.trim().toLowerCase(Locale.ROOT);
         for (Map<String, Object> entry : cachedModels) {
-            Object rawMap = entry.get("effortModelMap");
-            if (!(rawMap instanceof Map<?, ?> map)) {
-                continue;
-            }
-            boolean matchesEntry = trimmed.equals(entry.get("id"))
-                    || trimmed.equalsIgnoreCase(String.valueOf(entry.get("name")))
+            if (!(entry.get("effortModelMap") instanceof Map<?, ?> map)) continue;
+            boolean matches = trimmed.equals(entry.get("id")) || trimmed.equalsIgnoreCase(String.valueOf(entry.get("name")))
                     || map.values().stream().anyMatch(v -> trimmed.equals(String.valueOf(v)));
-            if (matchesEntry && map.containsKey(eff)) {
-                return String.valueOf(map.get(eff));
-            }
+            if (matches && map.containsKey(eff)) return String.valueOf(map.get(eff));
         }
         return trimmed;
     }
 
-    private String resolveCwd(TurnRequest request) {
-        if (request != null && request.cwd() != null && !request.cwd().isBlank()) {
-            File dir = new File(request.cwd().trim());
-            if (dir.isDirectory()) {
-                return dir.getAbsolutePath();
-            }
+    private String resolveCwd(TurnRequest req) {
+        if (req != null && req.cwd() != null && !req.cwd().isBlank()) {
+            File d = new File(req.cwd().trim());
+            if (d.isDirectory()) return d.getAbsolutePath();
         }
         return workDir.getAbsolutePath();
     }
 
-    private SessionState getOrCreateSession(TurnRequest request, EventSink sink) throws Exception {
-        String key = request.sessionChannel().value();
-        String effectiveCwd = resolveCwd(request);
-        File effectiveDir = new File(effectiveCwd);
+    private SessionState getOrCreateSession(TurnRequest req, EventSink sink) throws Exception {
+        String key = req.sessionChannel().value(), cwd = resolveCwd(req);
         SessionState existing = sessions.get(key);
-        if (existing != null && existing.client.isAlive() && java.util.Objects.equals(existing.cwd, effectiveCwd)) {
-            return existing;
-        }
-        if (existing != null) {
-            sessions.remove(key, existing);
-            existing.client.close();
-        }
-
-        final SessionState[] holder = new SessionState[1];
-        JsonRpcStdioClient client = new JsonRpcStdioClient(
-                List.of(agyBinary, "acp", "--stdio", "--disable-telemetry"),
-                effectiveDir,
-                mapper,
-                (method, params) -> {
-                    SessionState s = holder[0];
-                    if (s != null) {
-                        handleNotification(s, method, params);
-                    }
-                },
-                (rpcId, msg) -> {
-                    SessionState s = holder[0];
-                    if (s != null) {
-                        handleServerRequest(s, rpcId, msg);
-                    }
-                },
-                reason -> {
-                    SessionState s = holder[0];
-                    if (s != null) {
-                        sessions.remove(key, s);
-                        approvalRegistry.cancelBySession(key);
-                    }
-                }
-        );
-
+        if (existing != null && existing.client.isAlive() && Objects.equals(existing.cwd, cwd)) return existing;
+        if (existing != null) { sessions.remove(key, existing); existing.client.close(); }
+        SessionState[] holder = new SessionState[1];
+        JsonRpcStdioClient client = new JsonRpcStdioClient(List.of(agyBinary, "acp", "--stdio", "--disable-telemetry"), new File(cwd), mapper,
+                (m, p) -> { if (holder[0] != null) handleNotification(holder[0], m, p); },
+                (id, msg) -> { if (holder[0] != null) handleServerRequest(holder[0], id, msg); },
+                r -> { if (holder[0] != null) { sessions.remove(key, holder[0]); approvalRegistry.cancelBySession(key); } });
         try {
-            client.requestSync("initialize", Map.of(
-                    "protocolVersion", 1,
-                    "clientCapabilities", Map.of(),
-                    "clientInfo", Map.of("name", "relaygate-daemon", "version", "0.1.0")
-            ), 15);
-
-            JsonNode resp;
-            if (request.resumeThreadId() != null && !request.resumeThreadId().isBlank()) {
-                resp = client.requestSync("session/resume", Map.of(
-                        "sessionId", request.resumeThreadId(),
-                        "cwd", effectiveCwd,
-                        "mcpServers", List.of()
-                ), 20);
-            } else {
-                resp = client.requestSync("session/new", Map.of(
-                        "cwd", effectiveCwd,
-                        "mcpServers", List.of()
-                ), 20);
-            }
-            String sessionId = resp == null ? request.resumeThreadId() : resp.path("sessionId").asText(request.resumeThreadId());
-            if (sessionId == null || sessionId.isBlank()) {
-                throw new IllegalStateException("antigravity acp did not return sessionId");
-            }
-            SessionState created = new SessionState(request.sessionChannel(), client, sessionId, effectiveCwd);
-            created.sink = sink;
-            holder[0] = created;
-            sessions.put(key, created);
+            client.requestSync("initialize", Map.of("protocolVersion", 1, "clientCapabilities", Map.of(),
+                    "clientInfo", Map.of("name", "relaygate-daemon", "version", "0.1.0")), 15);
+            JsonNode resp = (req.resumeThreadId() != null && !req.resumeThreadId().isBlank())
+                    ? client.requestSync("session/resume", Map.of("sessionId", req.resumeThreadId(), "cwd", cwd, "mcpServers", List.of()), 20)
+                    : client.requestSync("session/new", Map.of("cwd", cwd, "mcpServers", List.of()), 20);
+            String sid = resp == null ? req.resumeThreadId() : resp.path("sessionId").asText(req.resumeThreadId());
+            if (sid == null || sid.isBlank()) throw new IllegalStateException("antigravity acp did not return sessionId");
+            SessionState created = new SessionState(req.sessionChannel(), client, sid, cwd);
+            created.sink = sink; holder[0] = created; sessions.put(key, created);
             return created;
-        } catch (Exception e) {
-            client.close();
-            throw e;
-        }
+        } catch (Exception e) { client.close(); throw e; }
     }
 
-    private void handleNotification(SessionState state, String method, JsonNode params) {
-        EventSink sink = state.sink;
-        if (sink == null || params == null || !"session/update".equals(method)) {
-            return;
-        }
+    private void handleNotification(SessionState s, String method, JsonNode params) {
+        EventSink sink = s.sink;
+        if (sink == null || params == null || !"session/update".equals(method)) return;
         JsonNode upd = params.path("update");
         String type = upd.path("sessionUpdate").asText("");
-        String runId = state.activeRunId != null ? state.activeRunId : "run";
-        String corr = state.activeCorrelationId != null ? state.activeCorrelationId : runId;
-
+        String runId = s.activeRunId != null ? s.activeRunId : "run";
+        String corr = s.activeCorrelationId != null ? s.activeCorrelationId : runId;
         if ("agent_message_chunk".equals(type)) {
             String delta = upd.path("content").path("text").asText("");
-            if (delta.isEmpty()) {
-                return;
-            }
+            if (delta.isEmpty()) return;
             long now = System.currentTimeMillis();
-            boolean isFirst = !state.firstDeltaSent;
-            state.firstDeltaSent = true;
-            Map<String, Object> meta = new LinkedHashMap<>();
-            meta.put("engine", engine());
-            meta.put("runId", runId);
-            meta.put("correlationId", corr);
-            meta.put("emittedAtMs", now);
-            if (isFirst) {
-                meta.put("firstDelta", true);
-                meta.put("requestAtMs", state.activeRequestedAtMs);
-                meta.put("firstDeltaAtMs", now);
-                meta.put("engineTtftMs", Math.max(0L, now - state.activeRequestedAtMs));
-            }
-            sink.emit(state.channel, "chunk-" + UUID.randomUUID(),
-                    orderedMap("type", "chunk", "engine", engine(), "runId", runId,
-                            "delta", delta, "firstDelta", isFirst),
-                    meta);
+            boolean isFirst = !s.firstDeltaSent; s.firstDeltaSent = true;
+            Map<String, Object> meta = orderedMap("engine", engine(), "runId", runId, "correlationId", corr, "emittedAtMs", now);
+            if (isFirst) { meta.put("firstDelta", true); meta.put("requestAtMs", s.activeRequestedAtMs); meta.put("firstDeltaAtMs", now); meta.put("engineTtftMs", Math.max(0L, now - s.activeRequestedAtMs)); }
+            sink.emit(s.channel, "chunk-" + UUID.randomUUID(), orderedMap("type", "chunk", "engine", engine(), "runId", runId, "delta", delta, "firstDelta", isFirst), meta);
         } else if ("agent_thought_chunk".equals(type)) {
             String delta = upd.path("content").path("text").asText("");
-            if (!delta.isEmpty()) {
-                sink.emit(state.channel, "think-" + UUID.randomUUID(),
-                        orderedMap("type", "thinking_chunk", "engine", engine(), "runId", runId, "delta", delta),
-                        Map.of("engine", engine(), "runId", runId, "correlationId", corr));
-            }
-        } else if ("tool_call".equals(type) || "tool_call_update".equals(type)) {
-            Map<String, Object> toolPayload = orderedMap("type", "tool_status", "engine", engine(), "runId", runId,
-                    "tool", upd.path("kind").asText("tool"),
-                    "status", upd.path("status").asText("running"),
-                    "itemId", upd.path("toolCallId").asText(""));
-            String title = upd.path("title").asText("");
-            if (!title.isBlank()) {
-                toolPayload.put("detail", title.length() > 300 ? title.substring(0, 300) + "…" : title);
-            } else if (upd.hasNonNull("rawInput")) {
-                String rawIn = upd.get("rawInput").toString();
-                if (!rawIn.isBlank() && !"{}".equals(rawIn)) {
-                    toolPayload.put("detail", rawIn.length() > 300 ? rawIn.substring(0, 300) + "…" : rawIn);
-                }
-            }
-            if (upd.hasNonNull("rawOutput")) {
-                String rawOut = upd.get("rawOutput").isTextual() ? upd.get("rawOutput").asText() : upd.get("rawOutput").toString();
-                if (!rawOut.isBlank()) {
-                    toolPayload.put("output", rawOut.length() > 1500 ? rawOut.substring(0, 1500) + "…" : rawOut);
-                }
-            }
-            sink.emit(state.channel, "tool-" + UUID.randomUUID(),
-                    toolPayload,
+            if (!delta.isEmpty()) sink.emit(s.channel, "think-" + UUID.randomUUID(), orderedMap("type", "thinking_chunk", "engine", engine(), "runId", runId, "delta", delta),
                     Map.of("engine", engine(), "runId", runId, "correlationId", corr));
+        } else if ("tool_call".equals(type) || "tool_call_update".equals(type)) {
+            Map<String, Object> p = orderedMap("type", "tool_status", "engine", engine(), "runId", runId,
+                    "tool", upd.path("kind").asText("tool"), "status", upd.path("status").asText("running"), "itemId", upd.path("toolCallId").asText(""));
+            String title = upd.path("title").asText("");
+            String detail = !title.isBlank() ? title : (upd.hasNonNull("rawInput") ? upd.get("rawInput").toString() : "");
+            if (!detail.isBlank() && !"{}".equals(detail)) p.put("detail", detail.length() > 300 ? detail.substring(0, 300) + "…" : detail);
+            if (upd.hasNonNull("rawOutput")) {
+                String out = upd.get("rawOutput").isTextual() ? upd.get("rawOutput").asText() : upd.get("rawOutput").toString();
+                if (!out.isBlank()) p.put("output", out.length() > 1500 ? out.substring(0, 1500) + "…" : out);
+            }
+            sink.emit(s.channel, "tool-" + UUID.randomUUID(), p, Map.of("engine", engine(), "runId", runId, "correlationId", corr));
         }
     }
 
-    private void handleServerRequest(SessionState state, Object rpcId, JsonNode msg) {
-        String method = msg.path("method").asText("");
-        JsonNode params = msg.path("params");
-        EventSink sink = state.sink;
-        String runId = state.activeRunId != null ? state.activeRunId : "run";
-
-        if ("session/request_permission".equals(method)) {
-            String allowOptionId = null;
-            if (params != null && params.has("options") && params.get("options").isArray()) {
+    private void handleServerRequest(SessionState s, Object rpcId, JsonNode msg) {
+        if ("session/request_permission".equals(msg.path("method").asText(""))) {
+            JsonNode params = msg.path("params");
+            String allowOpt = null;
+            if (params != null && params.path("options").isArray()) {
                 for (JsonNode opt : params.get("options")) {
-                    if ("allow_once".equals(opt.path("kind").asText())) {
-                        allowOptionId = opt.path("optionId").asText(null);
-                        break;
-                    }
+                    if ("allow_once".equals(opt.path("kind").asText())) { allowOpt = opt.path("optionId").asText(null); break; }
                 }
             }
             String title = params == null ? "permission" : params.path("toolCall").path("title").asText("permission");
-            Map<String, Object> details = new LinkedHashMap<>();
-            details.put("method", method);
-            if (allowOptionId != null) {
-                details.put("allowOptionId", allowOptionId);
-            }
-            ApprovalRegistry.PendingApproval pending = approvalRegistry.register(
-                    engine(), state.channel.value(), runId, rpcId, title, details);
-            if (sink != null) {
-                sink.emit(state.channel, "apr-" + pending.approvalId(),
-                        orderedMap("type", "approval_request",
-                                "engine", engine(),
-                                "runId", runId,
-                                "approvalId", pending.approvalId(),
-                                "kind", title,
-                                "reason", title,
-                                "expiresAtMs", pending.expiresAtMs(),
-                                "options", List.of("accept", "decline")),
-                        Map.of("engine", engine(), "runId", runId, "approvalId", pending.approvalId()));
-            }
+            Map<String, Object> details = orderedMap("method", "session/request_permission");
+            if (allowOpt != null) details.put("allowOptionId", allowOpt);
+            var pending = approvalRegistry.register(engine(), s.channel.value(), s.activeRunId != null ? s.activeRunId : "run", rpcId, title, details);
+            if (s.sink != null) s.sink.emit(s.channel, "apr-" + pending.approvalId(),
+                    orderedMap("type", "approval_request", "engine", engine(), "runId", pending.runId(), "approvalId", pending.approvalId(),
+                            "kind", title, "reason", title, "expiresAtMs", pending.expiresAtMs(), "options", List.of("accept", "decline")),
+                    Map.of("engine", engine(), "runId", pending.runId(), "approvalId", pending.approvalId()));
             return;
         }
-        try {
-            state.client.respond(rpcId, Map.of("outcome", Map.of("outcome", "cancelled")));
-        } catch (Exception ignored) {
-        }
+        try { s.client.respond(rpcId, Map.of("outcome", Map.of("outcome", "cancelled"))); } catch (Exception ignored) {}
     }
 
     private static Map<String, Object> orderedMap(Object... kv) {
         Map<String, Object> m = new LinkedHashMap<>();
-        for (int i = 0; i < kv.length; i += 2) {
-            m.put(String.valueOf(kv[i]), kv[i + 1]);
-        }
+        for (int i = 0; i < kv.length; i += 2) m.put(String.valueOf(kv[i]), kv[i + 1]);
         return m;
     }
 }

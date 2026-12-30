@@ -3,7 +3,6 @@ package io.relaygate.gateway.netty;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
-import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.relaygate.gateway.core.MessageDeliveryService;
 import io.relaygate.gateway.metrics.GatewayMetrics;
 import io.relaygate.protocol.WSEnvelope;
@@ -14,7 +13,8 @@ import java.util.Optional;
 
 /**
  * Netty implementation of {@link MessageDeliveryService} encoding once per fan-out and writing
- * independent {@link TextWebSocketFrame} instances through {@link ChannelWriteSupport}.
+ * the encoded payload through {@link ChannelWriteSupport}, which allocates a Netty frame only
+ * for active, writable channels.
  */
 public class NettyMessageDeliveryService implements MessageDeliveryService {
 
@@ -45,7 +45,7 @@ public class NettyMessageDeliveryService implements MessageDeliveryService {
             }
             long writeStart = System.nanoTime();
             ChannelFuture future = ChannelWriteSupport.writeIfWritableWithFuture(
-                    channelOpt.get(), new TextWebSocketFrame(encoded), "delivery");
+                    channelOpt.get(), encoded, "delivery");
             if (future != null) {
                 metrics.recordOutboundFrameSize(frameBytes);
                 future.addListener(ignored -> metrics.recordNettyWriteCompletionNanos(System.nanoTime() - writeStart));

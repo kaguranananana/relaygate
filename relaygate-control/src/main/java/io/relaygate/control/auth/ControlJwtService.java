@@ -13,16 +13,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Date;
 
-/**
- * Issues and verifies HMAC-SHA256 JWT tokens compatible with {@code relaygate-gateway}.
- */
+/** Issues and verifies HMAC-SHA256 JWT tokens compatible with {@code relaygate-gateway}. */
 @Service
 public class ControlJwtService {
 
     public record Principal(String userId, String role, String deviceId) {
-        public boolean isAdmin() {
-            return "admin".equalsIgnoreCase(role);
-        }
+        public boolean isAdmin() { return "admin".equalsIgnoreCase(role); }
     }
 
     private final SecretKey secretKey;
@@ -53,16 +49,12 @@ public class ControlJwtService {
         if (authorizationHeader == null || !authorizationHeader.startsWith("Bearer ")) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "missing Bearer token");
         }
-        String token = authorizationHeader.substring("Bearer ".length()).trim();
+        String token = authorizationHeader.substring(7).trim();
         if (token.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "empty Bearer token");
         }
         try {
-            Claims claims = Jwts.parser()
-                    .verifyWith(secretKey)
-                    .build()
-                    .parseSignedClaims(token)
-                    .getPayload();
+            Claims claims = Jwts.parser().verifyWith(secretKey).build().parseSignedClaims(token).getPayload();
             String userId = claims.getSubject();
             if (userId == null || userId.isBlank()) {
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "empty token subject");

@@ -1,8 +1,6 @@
 package io.relaygate.gateway.config;
 
-/**
- * Per-channel Ring Buffer storage and async trim settings.
- */
+/** Per-channel Ring Buffer storage and async trim settings. */
 public class RingBufferProperties {
 
     private String storage = "memory";
@@ -13,59 +11,18 @@ public class RingBufferProperties {
     private long keyTtlMinutes = 60;
     private long trimLockTtlMillis = 10_000;
 
-    public String getStorage() {
-        return storage;
-    }
-
-    public void setStorage(String storage) {
-        this.storage = storage;
-    }
-
-    public String getKeyPrefix() {
-        return keyPrefix;
-    }
-
-    public void setKeyPrefix(String keyPrefix) {
-        this.keyPrefix = keyPrefix;
-    }
-
-    public int getMaxRecordsPerChannel() {
-        return maxRecordsPerChannel;
-    }
-
-    public void setMaxRecordsPerChannel(int maxRecordsPerChannel) {
-        this.maxRecordsPerChannel = maxRecordsPerChannel;
-    }
-
-    public int getTrimTriggerThreshold() {
-        return trimTriggerThreshold;
-    }
-
-    public void setTrimTriggerThreshold(int trimTriggerThreshold) {
-        this.trimTriggerThreshold = trimTriggerThreshold;
-    }
-
-    public int getTrimBatchSize() {
-        return trimBatchSize;
-    }
-
-    public void setTrimBatchSize(int trimBatchSize) {
-        this.trimBatchSize = trimBatchSize;
-    }
-
-    public long getKeyTtlMinutes() {
-        return keyTtlMinutes;
-    }
-
-    public void setKeyTtlMinutes(long keyTtlMinutes) {
-        this.keyTtlMinutes = keyTtlMinutes;
-    }
-
-    public long getTrimLockTtlMillis() {
-        return trimLockTtlMillis;
-    }
-
-    public void setTrimLockTtlMillis(long trimLockTtlMillis) {
-        this.trimLockTtlMillis = trimLockTtlMillis;
-    }
+    public String getStorage() { return storage; }
+    public void setStorage(String v) { this.storage = v; }
+    public String getKeyPrefix() { return keyPrefix; }
+    public void setKeyPrefix(String v) { this.keyPrefix = v; }
+    public int getMaxRecordsPerChannel() { return maxRecordsPerChannel; }
+    public void setMaxRecordsPerChannel(int v) { this.maxRecordsPerChannel = v; }
+    public int getTrimTriggerThreshold() { return trimTriggerThreshold; }
+    public void setTrimTriggerThreshold(int v) { this.trimTriggerThreshold = v; }
+    public int getTrimBatchSize() { return trimBatchSize; }
+    public void setTrimBatchSize(int v) { this.trimBatchSize = v; }
+    public long getKeyTtlMinutes() { return keyTtlMinutes; }
+    public void setKeyTtlMinutes(long v) { this.keyTtlMinutes = v; }
+    public long getTrimLockTtlMillis() { return trimLockTtlMillis; }
+    public void setTrimLockTtlMillis(long v) { this.trimLockTtlMillis = v; }
 }

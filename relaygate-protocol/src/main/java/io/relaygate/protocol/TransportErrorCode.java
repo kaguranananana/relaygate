@@ -1,8 +1,6 @@
 package io.relaygate.protocol;
 
-/**
- * Standardized transport-layer error codes sent back in {@link WSFrameType#ERROR} frames.
- */
+/** Standardized transport-layer error codes sent back in {@link WSFrameType#ERROR} frames. */
 public enum TransportErrorCode {
     UNAUTHORIZED("unauthorized"),
     FORBIDDEN("forbidden"),
@@ -14,11 +12,6 @@ public enum TransportErrorCode {
 
     private final String code;
 
-    TransportErrorCode(String code) {
-        this.code = code;
-    }
-
-    public String code() {
-        return code;
-    }
+    TransportErrorCode(String code) { this.code = code; }
+    public String code() { return code; }
 }

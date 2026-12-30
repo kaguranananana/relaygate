@@ -6,7 +6,6 @@ import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.channel.group.ChannelGroupFuture;
 import io.netty.channel.group.DefaultChannelGroup;
-import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.util.AttributeKey;
 import io.netty.util.concurrent.GlobalEventExecutor;
 import io.relaygate.protocol.WSEnvelope;
@@ -78,7 +77,7 @@ public class ConnectionRegistry {
             }
             channel.attr(SHUTDOWN_DRAINING).set(true);
             ChannelFuture writeFuture = ChannelWriteSupport.writeIfWritableWithFuture(
-                    channel, new TextWebSocketFrame(rawPayload), "shutdown_reconnect");
+                    channel, rawPayload, "shutdown_reconnect");
             if (writeFuture == null) {
                 channel.close();
                 continue;

@@ -10,45 +10,24 @@ import org.springframework.kafka.listener.ContainerProperties;
 import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/**
- * Guards Kafka commit strategy defaults and container wiring for both {@code watermark} (default)
- * and {@code spring-async} (rollback/baseline) modes.
- */
+/** Guards Kafka watermark batch commit defaults and container wiring. */
 class KafkaConfigDefaultsTest {
 
     @Test
-    void defaultsEnableWatermarkBatchCommitsAndPreserveSpringAsyncRollbackSettings() {
+    void defaultsEnableWatermarkBatchCommits() {
         KafkaRoutingProperties props = new KafkaRoutingProperties();
-        assertThat(props.getCommitStrategy()).isEqualTo("watermark");
         assertThat(props.getWatermarkCommitIntervalMillis()).isEqualTo(100L);
         assertThat(props.getWatermarkCommitBatchSize()).isEqualTo(500);
         assertThat(props.getWatermarkMaxInFlightPerPartition()).isEqualTo(500);
         assertThat(props.getWatermarkResumeInFlightPerPartition()).isEqualTo(200);
         assertThat(props.getWatermarkRevokeDrainMillis()).isEqualTo(500L);
-
-        // Rollback baseline (spring-async) settings stay intact
         assertThat(props.isEarlyAck()).isFalse();
-        assertThat(props.isAsyncAcks()).isTrue();
-        assertThat(props.isSyncCommits()).isTrue();
-        assertThat(props.getAckMode()).isEqualTo("MANUAL");
         assertThat(props.getPollTimeoutWhilePausedMillis()).isEqualTo(5L);
     }
 
     @Test
-    void commitStrategyParserAcceptsSupportedModesAndRejectsUnknown() {
-        assertThat(KafkaCommitStrategy.parse(null)).isEqualTo(KafkaCommitStrategy.WATERMARK);
-        assertThat(KafkaCommitStrategy.parse("  ")).isEqualTo(KafkaCommitStrategy.WATERMARK);
-        assertThat(KafkaCommitStrategy.parse("watermark")).isEqualTo(KafkaCommitStrategy.WATERMARK);
-        assertThat(KafkaCommitStrategy.parse("SPRING-ASYNC")).isEqualTo(KafkaCommitStrategy.SPRING_ASYNC);
-        assertThat(KafkaCommitStrategy.parse("spring_async")).isEqualTo(KafkaCommitStrategy.SPRING_ASYNC);
-        assertThatThrownBy(() -> KafkaCommitStrategy.parse("auto"))
-                .isInstanceOf(IllegalArgumentException.class);
-    }
-
-    @Test
-    void watermarkContainerUsesManualWithoutAsyncAcksAndSpringAsyncPreservesLegacySettings() {
+    void watermarkContainerUsesManualWithoutAsyncAcks() {
         KafkaRoutingProperties props = new KafkaRoutingProperties();
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         GatewayMetrics metrics = new GatewayMetrics(registry);
@@ -65,14 +44,5 @@ class KafkaConfigDefaultsTest {
         assertThat(wmProps.getPollTimeout()).isEqualTo(50L);
         assertThat(wmProps.getPollTimeoutWhilePaused()).isEqualTo(Duration.ofMillis(5));
         assertThat(wmProps.getConsumerRebalanceListener()).isSameAs(coordinator);
-
-        ConcurrentMessageListenerContainer<String, String> sa = KafkaGatewayConfig.buildSpringAsyncContainer(
-                props, "rg.bus", "rg-test-async", (record, ack) -> { }, registry);
-        ContainerProperties saProps = sa.getContainerProperties();
-        assertThat(saProps.getAckMode()).isEqualTo(ContainerProperties.AckMode.MANUAL);
-        assertThat(saProps.isAsyncAcks()).isTrue();
-        assertThat(saProps.isSyncCommits()).isTrue();
-        assertThat(saProps.getPollTimeoutWhilePaused()).isEqualTo(Duration.ofMillis(5));
-        assertThat(saProps.getIdleEventInterval()).isNull();
     }
 }

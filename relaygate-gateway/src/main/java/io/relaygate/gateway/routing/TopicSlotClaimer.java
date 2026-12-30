@@ -5,27 +5,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.SmartLifecycle;
 
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Set;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
+import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * Claims an exclusive {@code (instanceTopic, replicaIndex)} slot from Redis using {@code SET NX PX}
- * and maintains ownership via background Lua owner-verified heartbeat renewal.
- *
- * <p>If lease ownership is lost (e.g., long GC pause or network partition) and cannot be reclaimed,
- * this claimer fences the instance by clearing {@code claimedTopic} and firing registered
- * {@code leaseLostListeners} so Hop-2 Kafka consumers stop immediately instead of splitting partitions.</p>
- */
+/** Claims an exclusive {@code (instanceTopic, replicaIndex)} slot in Redis with Lua renewal and lease-loss fencing. */
 public class TopicSlotClaimer implements SmartLifecycle, AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(TopicSlotClaimer.class);
-    /** Stop AFTER NettyWebSocketServer (MAX_VALUE) and Kafka containers (MAX_VALUE - 100), while Redis is still live. */
     private static final int LIFECYCLE_PHASE = Integer.MAX_VALUE - 200;
 
     private final RoutingRedisStore redisStore;
@@ -39,86 +26,55 @@ public class TopicSlotClaimer implements SmartLifecycle, AutoCloseable {
     private volatile int claimedReplicaIndex = -1;
     private ScheduledExecutorService renewScheduler;
 
-    public TopicSlotClaimer(RoutingRedisStore redisStore,
-                            KafkaRoutingProperties properties,
-                            String instanceId,
-                            boolean routingEnabled) {
+    public TopicSlotClaimer(RoutingRedisStore redisStore, KafkaRoutingProperties properties,
+                            String instanceId, boolean routingEnabled) {
         this.redisStore = redisStore;
         this.properties = properties;
         this.instanceId = instanceId;
         this.routingEnabled = routingEnabled;
     }
 
-    public void addLeaseLostListener(Runnable listener) {
-        if (listener != null) {
-            leaseLostListeners.add(listener);
-        }
-    }
+    public void addLeaseLostListener(Runnable listener) { if (listener != null) leaseLostListeners.add(listener); }
 
     public synchronized void claim() {
-        if (!routingEnabled || claimedTopic != null) {
-            return;
-        }
+        if (!routingEnabled || claimedTopic != null) return;
         List<String> pool = properties.getInstanceTopicPool();
-        if (pool == null || pool.isEmpty()) {
-            throw new IllegalStateException("relaygate.kafka.instance-topic-pool must not be empty in kafka mode");
-        }
-        int replicasPerTopic = Math.max(1, properties.getReplicasPerTopic());
-        long leaseMillis = properties.getSlotLeaseMillis();
-        if (leaseMillis <= properties.getSlotRenewIntervalMillis()) {
-            throw new IllegalStateException("slot-lease-millis must be greater than slot-renew-interval-millis");
-        }
-
-        for (int replica = 0; replica < replicasPerTopic; replica++) {
+        if (pool == null || pool.isEmpty()) throw new IllegalStateException("instance-topic-pool must not be empty in kafka mode");
+        long leaseMs = properties.getSlotLeaseMillis();
+        if (leaseMs <= properties.getSlotRenewIntervalMillis()) throw new IllegalStateException("slot-lease-millis must exceed slot-renew-interval-millis");
+        int replicas = Math.max(1, properties.getReplicasPerTopic());
+        for (int replica = 0; replica < replicas; replica++) {
             for (String topic : pool) {
-                if (redisStore.claimSlotIfAbsent(ownerKey(topic, replica), instanceId, leaseMillis)) {
+                if (redisStore.claimSlotIfAbsent(ownerKey(topic, replica), instanceId, leaseMs)) {
                     this.claimedTopic = topic;
                     this.claimedReplicaIndex = replica;
                     this.leaseHealthy.set(true);
                     startLeaseRenewer();
-                    log.info("claimed instance topic slot topic={} replicaIndex={} instanceId={} leaseMs={}",
-                            topic, replica, instanceId, leaseMillis);
+                    log.info("claimed slot topic={} replica={} instanceId={} leaseMs={}", topic, replica, instanceId, leaseMs);
                     return;
                 }
             }
         }
-        throw new IllegalStateException(String.format(
-                "instance topic slot pool exhausted (%d topics x %d replicas)", pool.size(), replicasPerTopic));
+        throw new IllegalStateException("instance topic slot pool exhausted (" + pool.size() + " x " + replicas + ")");
     }
 
-    public String claimedTopic() {
-        return claimedTopic;
+    public String claimedTopic() { return claimedTopic; }
+    public int claimedReplicaIndex() { return claimedReplicaIndex; }
+    public String instanceId() { return instanceId; }
+    public boolean isRoutingEnabled() { return routingEnabled; }
+    public boolean isLeaseHealthy() { return leaseHealthy.get(); }
+    public String claimedRouteMember(String connectorId) { return instanceId + "::" + connectorId; }
+    public List<String> instanceTopicPool() {
+        List<String> pool = properties.getInstanceTopicPool();
+        return pool == null ? List.of() : List.copyOf(pool);
     }
 
-    public int claimedReplicaIndex() {
-        return claimedReplicaIndex;
-    }
-
-    public String instanceId() {
-        return instanceId;
-    }
-
-    public boolean isRoutingEnabled() {
-        return routingEnabled;
-    }
-
-    public boolean isLeaseHealthy() {
-        return leaseHealthy.get();
-    }
-
-    public String claimedRouteMember(String connectorId) {
-        return instanceId + "::" + connectorId;
-    }
-
-    /** Returns live instanceIds currently holding any replica slot of {@code topic}. */
     public Set<String> activeOwnersForTopic(String topic) {
         Set<String> owners = new LinkedHashSet<>();
-        int replicasPerTopic = Math.max(1, properties.getReplicasPerTopic());
-        for (int replica = 0; replica < replicasPerTopic; replica++) {
-            String owner = redisStore.getSlotOwner(ownerKey(topic, replica));
-            if (owner != null && !owner.isBlank()) {
-                owners.add(owner);
-            }
+        int replicas = Math.max(1, properties.getReplicasPerTopic());
+        for (int r = 0; r < replicas; r++) {
+            String owner = redisStore.getSlotOwner(ownerKey(topic, r));
+            if (owner != null && !owner.isBlank()) owners.add(owner);
         }
         return owners;
     }
@@ -126,34 +82,23 @@ public class TopicSlotClaimer implements SmartLifecycle, AutoCloseable {
     public Set<String> claimedTopics() {
         Set<String> active = new LinkedHashSet<>();
         for (String topic : properties.getInstanceTopicPool()) {
-            if (!activeOwnersForTopic(topic).isEmpty()) {
-                active.add(topic);
-            }
+            if (!activeOwnersForTopic(topic).isEmpty()) active.add(topic);
         }
         return active;
-    }
-
-    public List<String> instanceTopicPool() {
-        List<String> pool = properties.getInstanceTopicPool();
-        return pool == null ? List.of() : List.copyOf(pool);
     }
 
     void renewOnce() {
         String topic = claimedTopic;
         int replica = claimedReplicaIndex;
-        if (topic == null || replica < 0) {
-            return;
-        }
+        if (topic == null || replica < 0) return;
         String key = ownerKey(topic, replica);
         try {
-            boolean renewed = redisStore.renewSlotIfOwner(key, instanceId, properties.getSlotLeaseMillis());
-            if (!renewed) {
-                boolean reclaimed = redisStore.claimSlotIfAbsent(key, instanceId, properties.getSlotLeaseMillis());
-                if (!reclaimed) {
+            if (!redisStore.renewSlotIfOwner(key, instanceId, properties.getSlotLeaseMillis())) {
+                if (!redisStore.claimSlotIfAbsent(key, instanceId, properties.getSlotLeaseMillis())) {
                     fenceOnLeaseLoss(key);
                     return;
                 }
-                log.warn("slot lease expired transiently and was reclaimed key={} instanceId={}", key, instanceId);
+                log.warn("slot lease reclaimed after transient expiry key={} instanceId={}", key, instanceId);
             }
             leaseHealthy.set(true);
         } catch (Exception e) {
@@ -167,61 +112,29 @@ public class TopicSlotClaimer implements SmartLifecycle, AutoCloseable {
         leaseHealthy.set(false);
         claimedTopic = null;
         claimedReplicaIndex = -1;
-        if (renewScheduler != null) {
-            renewScheduler.shutdownNow();
-            renewScheduler = null;
-        }
-        for (Runnable listener : leaseLostListeners) {
-            try {
-                listener.run();
-            } catch (Exception e) {
-                log.error("lease-lost fencing listener failed", e);
-            }
+        stopRenewer();
+        for (Runnable l : leaseLostListeners) {
+            try { l.run(); } catch (Exception e) { log.error("lease-lost fencing listener failed", e); }
         }
     }
 
-    @Override
-    public int getPhase() {
-        return LIFECYCLE_PHASE;
-    }
-
-    @Override
-    public boolean isAutoStartup() {
-        return false;
-    }
-
-    @Override
-    public void start() {
-        claim();
-    }
-
-    @Override
-    public void stop() {
-        close();
-    }
-
-    @Override
-    public boolean isRunning() {
-        return claimedTopic != null;
-    }
+    @Override public int getPhase() { return LIFECYCLE_PHASE; }
+    @Override public boolean isAutoStartup() { return false; }
+    @Override public void start() { claim(); }
+    @Override public void stop() { close(); }
+    @Override public boolean isRunning() { return claimedTopic != null; }
 
     @Override
     public synchronized void close() {
-        if (renewScheduler != null) {
-            renewScheduler.shutdownNow();
-            renewScheduler = null;
-        }
+        stopRenewer();
         String topic = claimedTopic;
         int replica = claimedReplicaIndex;
-        if (topic == null || replica < 0) {
-            return;
-        }
+        if (topic == null || replica < 0) return;
         String key = ownerKey(topic, replica);
         try {
-            boolean released = redisStore.releaseSlotIfOwner(key, instanceId);
-            log.info("released instance topic slot key={} instanceId={} released={}", key, instanceId, released);
+            log.info("released slot key={} instanceId={} released={}", key, instanceId, redisStore.releaseSlotIfOwner(key, instanceId));
         } catch (Exception e) {
-            log.warn("slot release failed key={} instanceId={} (will expire via TTL)", key, instanceId, e);
+            log.warn("slot release failed key={} instanceId={} (expires via TTL)", key, instanceId, e);
         } finally {
             leaseHealthy.set(false);
             claimedTopic = null;
@@ -230,13 +143,17 @@ public class TopicSlotClaimer implements SmartLifecycle, AutoCloseable {
     }
 
     private void startLeaseRenewer() {
-        long intervalMs = properties.getSlotRenewIntervalMillis();
+        long ms = properties.getSlotRenewIntervalMillis();
         renewScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "relaygate-slot-renewer");
             t.setDaemon(true);
             return t;
         });
-        renewScheduler.scheduleWithFixedDelay(this::renewOnce, intervalMs, intervalMs, TimeUnit.MILLISECONDS);
+        renewScheduler.scheduleWithFixedDelay(this::renewOnce, ms, ms, TimeUnit.MILLISECONDS);
+    }
+
+    private void stopRenewer() {
+        if (renewScheduler != null) { renewScheduler.shutdownNow(); renewScheduler = null; }
     }
 
     String ownerKey(String topic, int replicaIndex) {

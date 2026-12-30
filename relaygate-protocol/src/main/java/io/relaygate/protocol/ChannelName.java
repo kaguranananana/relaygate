@@ -5,17 +5,7 @@ import com.fasterxml.jackson.annotation.JsonValue;
 
 import java.util.Objects;
 
-/**
- * Strongly-typed, immutable channel identifier enforcing structural invariants at construction time.
- *
- * <p>Key invariants:
- * <ul>
- *   <li>Format must be {@code <namespace>:<resourceId>} with a whitelisted {@link ChannelNamespace}.</li>
- *   <li>Must never contain '{' or '}' because Redis routing keys wrap the channel in a hash tag
- *       {@code {channel}} to guarantee single-slot execution of dual-key Lua scripts.</li>
- *   <li>Must not contain whitespace and length is bounded to 128 chars to prevent key abuse.</li>
- * </ul>
- */
+/** Immutable {@code <namespace>:<resourceId>} channel identifier; forbids {@code {}}, whitespace, and length > 128. */
 public final class ChannelName {
 
     public static final int MAX_LENGTH = 128;
@@ -53,10 +43,9 @@ public final class ChannelName {
             throw GatewayTransportException.invalidChannel("channel must match '<namespace>:<resourceId>': " + raw);
         }
         String prefix = raw.substring(0, sep);
-        String resourceId = raw.substring(sep + 1);
         ChannelNamespace namespace = ChannelNamespace.fromPrefix(prefix)
                 .orElseThrow(() -> GatewayTransportException.invalidChannel("unsupported channel namespace: " + prefix));
-        return new ChannelName(namespace, resourceId, raw);
+        return new ChannelName(namespace, raw.substring(sep + 1), raw);
     }
 
     public static ChannelName of(ChannelNamespace namespace, String resourceId) {
@@ -67,49 +56,17 @@ public final class ChannelName {
         return parse(namespace.prefix() + ":" + resourceId);
     }
 
-    public ChannelNamespace namespace() {
-        return namespace;
-    }
-
-    public String resourceId() {
-        return resourceId;
-    }
-
-    @JsonValue
-    public String value() {
-        return raw;
-    }
-
-    public boolean persistByDefault() {
-        return namespace.persistByDefault();
-    }
-
-    /**
-     * Wraps the channel inside a Redis hash tag so related keys (e.g. main route & replica refs,
-     * ring buffer zset & body hash) always land on the same Redis Cluster / proxy slot.
-     */
-    public String hashTaggedKey(String prefix) {
-        return prefix + "{" + raw + "}";
-    }
+    public ChannelNamespace namespace() { return namespace; }
+    public String resourceId() { return resourceId; }
+    @JsonValue public String value() { return raw; }
+    public boolean persistByDefault() { return namespace.persistByDefault(); }
+    public String hashTaggedKey(String prefix) { return prefix + "{" + raw + "}"; }
 
     @Override
     public boolean equals(Object o) {
-        if (this == o) {
-            return true;
-        }
-        if (!(o instanceof ChannelName that)) {
-            return false;
-        }
-        return raw.equals(that.raw);
+        return this == o || (o instanceof ChannelName that && raw.equals(that.raw));
     }
 
-    @Override
-    public int hashCode() {
-        return raw.hashCode();
-    }
-
-    @Override
-    public String toString() {
-        return raw;
-    }
+    @Override public int hashCode() { return raw.hashCode(); }
+    @Override public String toString() { return raw; }
 }

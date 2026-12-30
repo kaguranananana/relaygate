@@ -1,8 +1,6 @@
 package io.relaygate.gateway.config;
 
-/**
- * Netty WebSocket transport, watermark, heartbeat, and graceful shutdown settings.
- */
+/** Netty WebSocket transport, watermark, heartbeat, and graceful shutdown settings. */
 public class WsProperties {
 
     private int port = 8090;
@@ -22,131 +20,36 @@ public class WsProperties {
     private double inboundRateLimitPerSecond = 2_000.0;
     private int inboundRateLimitBurst = 4_000;
 
-    public int getPort() {
-        return port;
-    }
-
-    public void setPort(int port) {
-        this.port = port;
-    }
-
-    public String getPath() {
-        return path;
-    }
-
-    public void setPath(String path) {
-        this.path = path;
-    }
-
-    public boolean isAutoStart() {
-        return autoStart;
-    }
-
-    public void setAutoStart(boolean autoStart) {
-        this.autoStart = autoStart;
-    }
-
-    public int getMaxFrameBytes() {
-        return maxFrameBytes;
-    }
-
-    public void setMaxFrameBytes(int maxFrameBytes) {
-        this.maxFrameBytes = maxFrameBytes;
-    }
-
-    public int getMaxMessageBytes() {
-        return maxMessageBytes;
-    }
-
-    public void setMaxMessageBytes(int maxMessageBytes) {
-        this.maxMessageBytes = maxMessageBytes;
-    }
-
-    public int getWriteBufferLowWaterMark() {
-        return writeBufferLowWaterMark;
-    }
-
-    public void setWriteBufferLowWaterMark(int writeBufferLowWaterMark) {
-        this.writeBufferLowWaterMark = writeBufferLowWaterMark;
-    }
-
-    public int getWriteBufferHighWaterMark() {
-        return writeBufferHighWaterMark;
-    }
-
-    public void setWriteBufferHighWaterMark(int writeBufferHighWaterMark) {
-        this.writeBufferHighWaterMark = writeBufferHighWaterMark;
-    }
-
-    public int getReaderIdleSeconds() {
-        return readerIdleSeconds;
-    }
-
-    public void setReaderIdleSeconds(int readerIdleSeconds) {
-        this.readerIdleSeconds = readerIdleSeconds;
-    }
-
-    public int getMaxMissedHeartbeats() {
-        return maxMissedHeartbeats;
-    }
-
-    public void setMaxMissedHeartbeats(int maxMissedHeartbeats) {
-        this.maxMissedHeartbeats = maxMissedHeartbeats;
-    }
-
-    public int getHttpIdleTimeoutSeconds() {
-        return httpIdleTimeoutSeconds;
-    }
-
-    public void setHttpIdleTimeoutSeconds(int httpIdleTimeoutSeconds) {
-        this.httpIdleTimeoutSeconds = httpIdleTimeoutSeconds;
-    }
-
-    public long getShutdownDrainMillis() {
-        return shutdownDrainMillis;
-    }
-
-    public void setShutdownDrainMillis(long shutdownDrainMillis) {
-        this.shutdownDrainMillis = shutdownDrainMillis;
-    }
-
-    public long getShutdownChannelCloseMillis() {
-        return shutdownChannelCloseMillis;
-    }
-
-    public void setShutdownChannelCloseMillis(long shutdownChannelCloseMillis) {
-        this.shutdownChannelCloseMillis = shutdownChannelCloseMillis;
-    }
-
-    public long getShutdownQuietPeriodMillis() {
-        return shutdownQuietPeriodMillis;
-    }
-
-    public void setShutdownQuietPeriodMillis(long shutdownQuietPeriodMillis) {
-        this.shutdownQuietPeriodMillis = shutdownQuietPeriodMillis;
-    }
-
-    public long getShutdownTimeoutMillis() {
-        return shutdownTimeoutMillis;
-    }
-
-    public void setShutdownTimeoutMillis(long shutdownTimeoutMillis) {
-        this.shutdownTimeoutMillis = shutdownTimeoutMillis;
-    }
-
-    public double getInboundRateLimitPerSecond() {
-        return inboundRateLimitPerSecond;
-    }
-
-    public void setInboundRateLimitPerSecond(double inboundRateLimitPerSecond) {
-        this.inboundRateLimitPerSecond = Math.max(0.0, inboundRateLimitPerSecond);
-    }
-
-    public int getInboundRateLimitBurst() {
-        return inboundRateLimitBurst;
-    }
-
-    public void setInboundRateLimitBurst(int inboundRateLimitBurst) {
-        this.inboundRateLimitBurst = Math.max(1, inboundRateLimitBurst);
-    }
+    public int getPort() { return port; }
+    public void setPort(int v) { this.port = v; }
+    public String getPath() { return path; }
+    public void setPath(String v) { this.path = v; }
+    public boolean isAutoStart() { return autoStart; }
+    public void setAutoStart(boolean v) { this.autoStart = v; }
+    public int getMaxFrameBytes() { return maxFrameBytes; }
+    public void setMaxFrameBytes(int v) { this.maxFrameBytes = v; }
+    public int getMaxMessageBytes() { return maxMessageBytes; }
+    public void setMaxMessageBytes(int v) { this.maxMessageBytes = v; }
+    public int getWriteBufferLowWaterMark() { return writeBufferLowWaterMark; }
+    public void setWriteBufferLowWaterMark(int v) { this.writeBufferLowWaterMark = v; }
+    public int getWriteBufferHighWaterMark() { return writeBufferHighWaterMark; }
+    public void setWriteBufferHighWaterMark(int v) { this.writeBufferHighWaterMark = v; }
+    public int getReaderIdleSeconds() { return readerIdleSeconds; }
+    public void setReaderIdleSeconds(int v) { this.readerIdleSeconds = v; }
+    public int getMaxMissedHeartbeats() { return maxMissedHeartbeats; }
+    public void setMaxMissedHeartbeats(int v) { this.maxMissedHeartbeats = v; }
+    public int getHttpIdleTimeoutSeconds() { return httpIdleTimeoutSeconds; }
+    public void setHttpIdleTimeoutSeconds(int v) { this.httpIdleTimeoutSeconds = v; }
+    public long getShutdownDrainMillis() { return shutdownDrainMillis; }
+    public void setShutdownDrainMillis(long v) { this.shutdownDrainMillis = v; }
+    public long getShutdownChannelCloseMillis() { return shutdownChannelCloseMillis; }
+    public void setShutdownChannelCloseMillis(long v) { this.shutdownChannelCloseMillis = v; }
+    public long getShutdownQuietPeriodMillis() { return shutdownQuietPeriodMillis; }
+    public void setShutdownQuietPeriodMillis(long v) { this.shutdownQuietPeriodMillis = v; }
+    public long getShutdownTimeoutMillis() { return shutdownTimeoutMillis; }
+    public void setShutdownTimeoutMillis(long v) { this.shutdownTimeoutMillis = v; }
+    public double getInboundRateLimitPerSecond() { return inboundRateLimitPerSecond; }
+    public void setInboundRateLimitPerSecond(double v) { this.inboundRateLimitPerSecond = Math.max(0.0, v); }
+    public int getInboundRateLimitBurst() { return inboundRateLimitBurst; }
+    public void setInboundRateLimitBurst(int v) { this.inboundRateLimitBurst = Math.max(1, v); }
 }

@@ -1,8 +1,6 @@
 package io.relaygate.protocol;
 
-/**
- * Checked/unchecked transport exception mapped directly to an outbound {@link WSFrameType#ERROR} frame.
- */
+/** Transport exception mapped directly to an outbound {@link WSFrameType#ERROR} frame. */
 public class GatewayTransportException extends RuntimeException {
 
     private final TransportErrorCode errorCode;
@@ -22,38 +20,16 @@ public class GatewayTransportException extends RuntimeException {
         this.channel = channel;
     }
 
-    public TransportErrorCode errorCode() {
-        return errorCode;
-    }
+    public TransportErrorCode errorCode() { return errorCode; }
+    public String channel() { return channel; }
 
-    public String channel() {
-        return channel;
-    }
-
-    public static GatewayTransportException unauthorized(String message) {
-        return new GatewayTransportException(TransportErrorCode.UNAUTHORIZED, message);
-    }
-
-    public static GatewayTransportException forbidden(String message, String channel) {
-        return new GatewayTransportException(TransportErrorCode.FORBIDDEN, message, channel);
-    }
-
-    public static GatewayTransportException invalidFrame(String message) {
-        return new GatewayTransportException(TransportErrorCode.INVALID_FRAME, message);
-    }
-
-    public static GatewayTransportException invalidChannel(String message) {
-        return new GatewayTransportException(TransportErrorCode.INVALID_CHANNEL, message);
-    }
-
-    public static GatewayTransportException cursorExpired(String channel, long lastSeq, long earliestSeq) {
-        return new GatewayTransportException(
-                TransportErrorCode.CURSOR_EXPIRED,
-                "cursor expired: lastSeq=" + lastSeq + " < earliestSeq=" + earliestSeq,
-                channel);
-    }
-
-    public static GatewayTransportException internal(String message, Throwable cause) {
-        return new GatewayTransportException(TransportErrorCode.INTERNAL_ERROR, message, null, cause);
+    public static GatewayTransportException unauthorized(String msg) { return new GatewayTransportException(TransportErrorCode.UNAUTHORIZED, msg); }
+    public static GatewayTransportException forbidden(String msg, String ch) { return new GatewayTransportException(TransportErrorCode.FORBIDDEN, msg, ch); }
+    public static GatewayTransportException invalidFrame(String msg) { return new GatewayTransportException(TransportErrorCode.INVALID_FRAME, msg); }
+    public static GatewayTransportException invalidChannel(String msg) { return new GatewayTransportException(TransportErrorCode.INVALID_CHANNEL, msg); }
+    public static GatewayTransportException internal(String msg, Throwable cause) { return new GatewayTransportException(TransportErrorCode.INTERNAL_ERROR, msg, null, cause); }
+    public static GatewayTransportException cursorExpired(String ch, long lastSeq, long earliestSeq) {
+        return new GatewayTransportException(TransportErrorCode.CURSOR_EXPIRED,
+                "cursor expired: lastSeq=" + lastSeq + " < earliestSeq=" + earliestSeq, ch);
     }
 }
